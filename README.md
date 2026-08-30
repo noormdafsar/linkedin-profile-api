@@ -132,6 +132,7 @@ LinkedIn also redacts job titles as literal `********` for anonymous visitors; t
 - **A full browser fingerprint.** Plausible `user-agent`, `referer`, `sec-fetch-*`, `x-li-track`, `x-li-page-instance` and `Host` — plus the supporting cookies (`bcookie`, `bscookie`, `lidc`) via `LINKEDIN_EXTRA_COOKIES`. Sending only `li_at` + `JSESSIONID` is the anomaly LinkedIn most reliably punishes, by revoking the session outright.
 - **Redirects are not followed, they are read as signals.** Voyager never legitimately redirects a successful call, so every `3xx` means something specific: `/checkpoint/…` is a CAPTCHA, `/uas/login` is an anonymous request, and — the non-obvious one — a `302` back to *the same URL* carrying `Set-Cookie: li_at=delete me` is LinkedIn rejecting and expiring the session token. Each maps to a distinct error code instead of a vague upstream failure. See [Troubleshooting](#troubleshooting).
 - **Status `999`** — LinkedIn's bespoke anti-scraping status — is treated as rate limiting, with `Retry-After`.
+- **A revoked-session circuit breaker.** Once LinkedIn rejects the cookie, every later call would carry the same dead cookie and fail identically — so calls stop for a cooldown and fall through to the public path. Repeated authentication failures from one address are an abuse signal in their own right.
 - **Response caching** (15 min default) so repeated lookups never reach LinkedIn twice.
 - **Optional proxy** (`PROXY_URL`) for a residential egress IP.
 
@@ -214,6 +215,7 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
 | `PROXY_URL` | *(empty)* | Outbound HTTP proxy (not SOCKS). Leave empty locally — your home IP already matches the browser session. Matters when deployed, since LinkedIn treats cloud IP ranges harshly. |
 | `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `2500` | Minimum gap between outbound LinkedIn calls. |
 | `LINKEDIN_MINIMAL_REQUESTS` | `false` | Fetch each profile with one Voyager call instead of two. Turn on if LinkedIn keeps revoking the session; costs guaranteed experience ordering. |
+| `LINKEDIN_SESSION_COOLDOWN_MS` | `600000` | How long to stop calling LinkedIn after it rejects the session. Repeated auth failures from one IP are themselves an abuse signal. |
 | `LINKEDIN_TRY_LEGACY_ENDPOINTS` | `false` | Call the retired `/identity/profiles/{id}/*` endpoints anyway. They return `410`; only useful for re-testing the retirement. |
 | `CACHE_TTL_SECONDS` | `900` | Response cache TTL. `0` disables. |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | `20` / `60000` | Per-IP limit on this API. |
@@ -561,9 +563,30 @@ Almost always a **truncated `li_at`**. Chrome's cookie grid visually clips long 
 
 Other causes, in rough order of likelihood: the cookie came from a session that has since logged out; the account password changed (which invalidates every session); or `li_a` / `liap` was copied instead of `li_at`.
 
-### Works locally, fails once deployed
+### Works locally, dies on the deployment after a profile or two
 
-The server's egress IP differs from your browser's, and LinkedIn challenges cloud ranges far more aggressively than residential ones. Set `PROXY_URL` so both share an egress, and raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS` to `2000`–`5000`.
+This is the most likely problem you will hit, and it is not a bug in the code.
+
+The session cookie was minted in a browser, on a residential IP, in one country. The deployment then presents that same cookie from a datacenter IP, often on another continent, while fetching a series of unrelated people's profiles. To LinkedIn that reads as a stolen session being used by a scraper, and the response is to **revoke the cookie** — which also logs the account out in the browser.
+
+The symptom is exact: the first request or two succeed, then every request returns
+
+```json
+{ "error": { "code": "LINKEDIN_AUTH_FAILED",
+             "details": "… (302 + \"li_at=delete me\") …" } }
+```
+
+What actually helps, strongest first:
+
+1. **A residential proxy** (`PROXY_URL`). The only fix that addresses the cause. It gives the deployment an egress IP of the kind the session was created on. Must be an HTTP proxy — `undici`'s `ProxyAgent` does not speak SOCKS5, and providers usually offer both.
+2. **Deploy to the region nearest the browser session.** A cookie minted in India and used from Oregon is a far bigger anomaly than one used from Singapore. `render.yaml` sets `region: singapore` for this reason; change it to match where you are.
+3. **Reduce the request footprint.** `LINKEDIN_MINIMAL_REQUESTS=true` fetches each profile in one call rather than two, and a long `CACHE_TTL_SECONDS` (a day is reasonable for a demo) means repeated lookups of the same profile never reach LinkedIn at all.
+4. **Widen the spacing.** `LINKEDIN_MIN_REQUEST_INTERVAL_MS=5000` on a hosted deployment. Nothing there is in a hurry.
+5. **Run the server at home behind a tunnel** instead of hosting it. `cloudflared tunnel --url http://localhost:8080` gives a public HTTPS URL while requests still leave from the residential IP the session belongs to — the closest possible match, at the cost of the machine needing to stay awake.
+
+When the session is revoked the service does not keep hammering LinkedIn with the dead cookie: a circuit breaker opens for `LINKEDIN_SESSION_COOLDOWN_MS` (default 10 minutes) and requests fall through to the public path immediately. That matters because repeated authentication failures from one address are themselves an abuse signal — left unchecked, a dead session makes life harder for whatever cookie replaces it. `/health/session` reports the breaker under `circuit`, including how long until it retries.
+
+To recover: refresh all five cookies, update them in the dashboard, redeploy. The breaker closes automatically on the first successful call.
 
 ### Everything returns `completeness: "partial"`
 

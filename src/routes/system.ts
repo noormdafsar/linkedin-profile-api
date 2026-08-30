@@ -42,6 +42,9 @@ systemRouter.get(
       ...(session.reason ? { reason: session.reason } : {}),
       ...(session.details !== undefined ? { details: session.details } : {}),
       ...(session.ok ? {} : { hint: hintFor(session.code) }),
+      // The breaker's own view, so an operator can see the service has
+      // stopped calling LinkedIn and when it will try again.
+      circuit: voyagerClient.sessionState(),
       publicFallbackEnabled: config.features.publicFallback,
       cache: profileService.cacheStats(),
       timestamp: new Date().toISOString(),

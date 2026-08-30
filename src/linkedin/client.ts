@@ -96,11 +96,28 @@ export interface FetchOptions {
   headers?: Record<string, string>;
   /** Treat 404 as "no data" and resolve to `null` instead of throwing. */
   optional?: boolean;
+  /** Bypass the revoked-session breaker — used by health checks to probe recovery. */
+  force?: boolean;
 }
 
 export class VoyagerClient {
   private readonly queue = new ThrottleQueue(config.linkedin.minRequestIntervalMs);
   private readonly dispatcher?: Dispatcher;
+
+  /**
+   * Circuit breaker for a revoked session.
+   *
+   * Once LinkedIn rejects the cookie, every later call carries the same dead
+   * cookie and will be rejected identically. Sending them anyway is not merely
+   * wasted work: repeated authentication failures from one IP are themselves
+   * an abuse signal, so a dead session left unchecked digs the hole deeper for
+   * whatever cookie replaces it. After a rejection, requests short-circuit for
+   * a cooldown and callers fall through to the public path immediately.
+   */
+  private circuit: { openUntil: number; error: AppError | null } = {
+    openUntil: 0,
+    error: null,
+  };
 
   constructor() {
     if (config.proxyUrl) {
@@ -137,6 +154,11 @@ export class VoyagerClient {
   async fetchJson(url: string, opts: FetchOptions = {}): Promise<LiResponse | null> {
     if (!this.configured) throw linkedinNotConfigured();
 
+    // Fail fast on a known-dead session rather than spending a request, the
+    // throttle slot and another authentication failure to relearn it.
+    const open = this.circuitOpen();
+    if (open && !opts.force) throw open;
+
     return this.queue.run(async () => {
       let lastError: unknown;
 
@@ -144,12 +166,17 @@ export class VoyagerClient {
         if (attempt > 0) await sleep(backoffDelay(attempt));
 
         try {
-          return await this.attempt(url, opts);
+          const result = await this.attempt(url, opts);
+          this.closeCircuit();
+          return result;
         } catch (err) {
           lastError = err;
-          // Only transient upstream conditions are worth retrying. Auth
-          // failures, challenges and 404s will not improve on a second try.
-          if (err instanceof AppError && !isRetryable(err)) throw err;
+          if (err instanceof AppError) {
+            this.recordFailure(err);
+            // Only transient upstream conditions are worth retrying. Auth
+            // failures, challenges and 404s will not improve on a second try.
+            if (!isRetryable(err)) throw err;
+          }
           logger.warn(
             { url: shortUrl(url), attempt, err: (err as Error)?.message },
             'Voyager request failed, retrying'
@@ -161,6 +188,45 @@ export class VoyagerClient {
         ? lastError
         : linkedinUnavailable((lastError as Error)?.message);
     });
+  }
+
+  /** The stored error while the breaker is open, else `undefined`. */
+  private circuitOpen(): AppError | undefined {
+    if (this.circuit.openUntil > Date.now() && this.circuit.error) return this.circuit.error;
+    return undefined;
+  }
+
+  /** A rejected or challenged session is dead for every later call too. */
+  private recordFailure(err: AppError): void {
+    if (err.code !== 'LINKEDIN_AUTH_FAILED' && err.code !== 'LINKEDIN_CHALLENGE') return;
+    if (this.circuit.openUntil > Date.now()) return;
+
+    this.circuit = {
+      openUntil: Date.now() + config.linkedin.sessionCooldownMs,
+      error: err,
+    };
+    logger.error(
+      { code: err.code, cooldownMs: config.linkedin.sessionCooldownMs },
+      'LinkedIn session rejected — pausing Voyager calls until a fresh cookie is deployed'
+    );
+  }
+
+  private closeCircuit(): void {
+    if (this.circuit.error) {
+      logger.info('LinkedIn session is working again — resuming Voyager calls');
+    }
+    this.circuit = { openUntil: 0, error: null };
+  }
+
+  /** Breaker state, surfaced by `/health/session`. */
+  sessionState(): { healthy: boolean; retryInSeconds?: number; reason?: string } {
+    const open = this.circuitOpen();
+    if (!open) return { healthy: true };
+    return {
+      healthy: false,
+      retryInSeconds: Math.ceil((this.circuit.openUntil - Date.now()) / 1000),
+      reason: open.message,
+    };
   }
 
   private async attempt(url: string, opts: FetchOptions): Promise<LiResponse | null> {
@@ -338,7 +404,9 @@ export class VoyagerClient {
       };
     }
     try {
-      await this.fetchJson(`${LINKEDIN_ORIGIN}/voyager/api/me`, { optional: true });
+      // `force` so the probe can detect a session that has started working
+      // again; otherwise the breaker would keep reporting its own stale verdict.
+      await this.fetchJson(`${LINKEDIN_ORIGIN}/voyager/api/me`, { optional: true, force: true });
       return { ok: true };
     } catch (err) {
       if (err instanceof AppError) {

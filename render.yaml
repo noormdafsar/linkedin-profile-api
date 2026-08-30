@@ -6,7 +6,12 @@ services:
     name: linkedin-profile-api
     runtime: node
     plan: free
-    region: oregon
+    # Pick the region closest to where the LinkedIn session was created.
+    # A session minted in India and then used from Oregon is a large
+    # geographic jump, and LinkedIn treats that as a hijacked session --
+    # which is exactly how a working cookie gets revoked after a request
+    # or two. Singapore is the nearest Render region to South Asia.
+    region: singapore
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /health
@@ -22,18 +27,33 @@ services:
         sync: false
       - key: LINKEDIN_JSESSIONID
         sync: false
+      # The supporting cookies. Not optional in practice -- see README.
+      - key: LINKEDIN_EXTRA_COOKIES
+        sync: false
       # Optional: an API key to gate this deployment.
       - key: API_KEY
         sync: false
-      # Optional but recommended — LinkedIn throttles datacenter IPs hard.
+      # The single most effective setting for a cloud deployment: a
+      # residential egress IP. Without it LinkedIn sees a datacenter
+      # address and revokes the session quickly.
       - key: PROXY_URL
         sync: false
 
-      # ── Tuning ──
+      # ── Tuning, biased towards surviving on a datacenter IP ──
+      # One Voyager call per profile instead of two.
+      - key: LINKEDIN_MINIMAL_REQUESTS
+        value: "true"
+      # Wide spacing: a hosted deployment has no reason to hurry.
       - key: LINKEDIN_MIN_REQUEST_INTERVAL_MS
-        value: "2000"
+        value: "5000"
+      # Long cache, so repeated lookups of the same profile never reach
+      # LinkedIn twice. This matters more than it looks for a demo: most
+      # traffic is the same few profiles being re-tested.
       - key: CACHE_TTL_SECONDS
-        value: "900"
+        value: "86400"
+      # Stop calling LinkedIn for 30 minutes after it rejects the session.
+      - key: LINKEDIN_SESSION_COOLDOWN_MS
+        value: "1800000"
       - key: RATE_LIMIT_MAX
         value: "20"
       - key: ENABLE_PUBLIC_FALLBACK

@@ -52,6 +52,7 @@ const EnvSchema = z.object({
   LINKEDIN_MIN_REQUEST_INTERVAL_MS: int(1500),
   LINKEDIN_TIMEOUT_MS: int(20_000, 1000),
   LINKEDIN_MAX_RETRIES: int(2),
+  LINKEDIN_SESSION_COOLDOWN_MS: int(600_000),
 
   CACHE_TTL_SECONDS: int(900),
   CACHE_MAX_ENTRIES: int(500),
@@ -110,6 +111,11 @@ export const config = {
     minRequestIntervalMs: env.LINKEDIN_MIN_REQUEST_INTERVAL_MS,
     timeoutMs: env.LINKEDIN_TIMEOUT_MS,
     maxRetries: env.LINKEDIN_MAX_RETRIES,
+    /**
+     * How long to stop calling Voyager after LinkedIn rejects the session.
+     * Repeated failures from one IP are an abuse signal in their own right.
+     */
+    sessionCooldownMs: env.LINKEDIN_SESSION_COOLDOWN_MS,
     /**
      * Fetch the profile with a single Voyager call, skipping the
      * supplementary ones. Fewer requests per profile means a much smaller
