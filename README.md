@@ -1,0 +1,515 @@
+# LinkedIn Profile API
+
+A hosted HTTPS API that takes a LinkedIn profile URL and returns the profile as structured JSON — name, headline, location, about, experience, education, skills, certifications, languages, images and more.
+
+It works by speaking LinkedIn's own internal API (**Voyager**) with a server-side session cookie, the same API the linkedin.com web app calls while a profile page renders.
+
+```bash
+curl -s "https://YOUR-DEPLOYMENT/api/v1/profile?url=https://www.linkedin.com/in/williamhgates/" | jq
+```
+
+---
+
+## Table of contents
+
+- [Approach: how the reverse engineering works](#approach-how-the-reverse-engineering-works)
+- [Architecture](#architecture)
+- [Setup](#setup)
+- [Getting your LinkedIn cookies](#getting-your-linkedin-cookies)
+- [Deployment](#deployment)
+- [API documentation](#api-documentation)
+- [Response schema](#response-schema)
+- [Error codes](#error-codes)
+- [Testing](#testing)
+- [Known limitations](#known-limitations)
+- [Legal and ethical note](#legal-and-ethical-note)
+
+---
+
+## Approach: how the reverse engineering works
+
+### Finding the API
+
+LinkedIn's public Developer API does not expose arbitrary member profiles — it only returns the authenticated user's own basic fields, and only for approved partner apps. So the profile data has to come from the same place the website gets it.
+
+Open a LinkedIn profile with DevTools on the Network tab and the page fires a series of XHRs against `https://www.linkedin.com/voyager/api/…`. That is Voyager: LinkedIn's internal, undocumented, Rest.li-based API. Everything the profile page renders comes through it.
+
+### The authentication model
+
+Voyager has no OAuth and no bearer tokens. It trusts browser cookies plus one anti-CSRF echo:
+
+| Piece | Where it comes from | Role |
+|---|---|---|
+| `li_at` cookie | Set at login | The actual session. Valid roughly a year. |
+| `JSESSIONID` cookie | Set at login, looks like `"ajax:1234567890"` | Session id — and, echoed into a header, the CSRF token. |
+| `csrf-token` header | `JSESSIONID` with its surrounding double quotes stripped | Must match the cookie exactly, or you get a hard `403`. |
+| `x-restli-protocol-version: 2.0.0` | Constant | Tells Rest.li to parse the v2 query grammar. Omit it and complex queries fail. |
+| `Host: www.linkedin.com` | Constant | Browsers set it automatically. Omit it from a server and Voyager returns `400 invalid hostname`. |
+
+So the whole auth story is: paste two cookies into env vars, echo one of them back as a header. That is implemented in [`src/linkedin/client.ts`](src/linkedin/client.ts).
+
+### The response format
+
+The single most important discovery is the `accept` header:
+
+```
+accept: application/vnd.linkedin.normalized+json+2.1
+```
+
+This selects a **normalised graph** rather than a nested document. The response looks like:
+
+```jsonc
+{
+  "data": {
+    "*profile": "urn:li:fsd_profile:ACoAA…",
+    "*profilePositionGroups": "urn:li:collection:abc"      // table of contents
+  },
+  "included": [                                             // every entity, flattened
+    { "$type": "…identity.profile.Profile",   "entityUrn": "urn:li:fsd_profile:ACoAA…", "firstName": "…" },
+    { "$type": "…identity.profile.Position",  "entityUrn": "urn:li:fsd_profilePosition:1", "title": "…" },
+    { "$type": "…organization.Company",       "entityUrn": "urn:li:fsd_company:99", "name": "…" }
+  ]
+}
+```
+
+Three properties of this format drive the whole design of the parser:
+
+1. **It is a graph, not a tree.** Relationships are string URNs, stored under keys conventionally prefixed with `*`. A `Position` points at its `Company` by URN; you have to resolve it.
+2. **`included` is unordered.** The order LinkedIn *renders* lives in the `*`-prefixed URN arrays in `data`. Read `included` directly and you get someone's jobs shuffled. The resolver therefore walks the table of contents first and only falls back to a flat type scan when there is no ToC.
+3. **Collections nest.** A ToC key points at a `CollectionResponse` whose `*elements` holds the real URNs — sometimes two levels deep (position **groups** → positions). LinkedIn groups consecutive roles at one employer into a `PositionGroup`, which is exactly why the UI shows "Initech · 4 yrs" with two roles beneath it.
+
+[`src/linkedin/normalized.ts`](src/linkedin/normalized.ts) implements the resolver for all three.
+
+### Which endpoints, and why more than one
+
+No single Voyager endpoint returns everything the profile page shows. This API makes up to four calls and merges them:
+
+| # | Endpoint | Provides | Required? |
+|---|---|---|---|
+| 1 | `GET /identity/dash/profiles?q=memberIdentity&memberIdentity={id}&decorationId=…FullProfileWithEntities-93` | Identity, about, education, skills, certifications, languages, honors, projects, publications, courses, volunteering | **Yes** |
+| 2 | `GET /identity/dash/profilePositionGroups?q=viewee&profileUrn=urn:li:fsd_profile:{urnId}&decorationId=…FullProfilePositionGroup-50` | Experience **in rendered order**, grouped by employer | No |
+| 3 | `GET /identity/profiles/{id}/profileContactInfo` | Email, phone, websites, Twitter, birthday | No |
+| 4 | `GET /identity/profiles/{id}/skillCategory` | Endorsement counts per skill | No |
+
+Only (1) is required. Each of (2)–(4) is attempted and a failure is recorded in `meta.warnings` rather than propagated — a member who hides their contact details still gets a `200` with everything else.
+
+#### About `decorationId`
+
+Dash endpoints are *generic* collections narrowed by a `decorationId` — a server-registered projection ("recipe") that says exactly which fields come back:
+
+```
+com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93
+                                                                       ^^
+                                                                    version
+```
+
+That trailing number is a version LinkedIn bumps and eventually retires. **This is the single most likely reason this API will one day break.** All decoration IDs live in one place — [`src/linkedin/endpoints.ts`](src/linkedin/endpoints.ts) — so recovering is a one-line change: open a profile in a browser, copy the current `decorationId` out of the Network tab, paste it in.
+
+### Falling back when the session dies
+
+A cookie in a repo's environment will eventually expire, and cloud IPs get challenged. Rather than return a hard error, the service can fall back to fetching the **logged-out** profile page and parsing its `schema.org` JSON-LD block. That yields name, headline, photo, follower count, employers and schools — no skills, no descriptions — and the response is labelled `meta.completeness: "partial"` with an explanatory warning, so a caller can always tell which path answered.
+
+LinkedIn also redacts job titles as literal `********` for anonymous visitors; those are dropped rather than reported verbatim.
+
+### Not getting blocked
+
+- **One serialised queue.** Every outbound LinkedIn call, no matter how many API requests are in flight, goes through a single throttle that guarantees a minimum gap between requests (`LINKEDIN_MIN_REQUEST_INTERVAL_MS`, default 1.5 s). Bursts are what get sessions flagged.
+- **A full browser header set.** Plausible `user-agent`, `referer`, `sec-fetch-*`, `x-li-track` and `Host`.
+- **Redirects are not followed.** A `302` to `/checkpoint/…` or `/uas/login` is how LinkedIn signals "challenged" or "expired". Following it would turn a diagnosable failure into an HTML `200`; instead each maps to a distinct error code.
+- **Status `999`** — LinkedIn's bespoke anti-scraping status — is treated as rate limiting, with `Retry-After`.
+- **Response caching** (15 min default) so repeated lookups never reach LinkedIn twice.
+- **Optional proxy** (`PROXY_URL`) for a residential egress IP.
+
+---
+
+## Architecture
+
+```
+src/
+├── index.ts                  # boot, graceful shutdown
+├── app.ts                    # express wiring: helmet, cors, logging, routes
+├── config.ts                 # env parsing + validation (fails fast at boot)
+├── errors.ts                 # typed error taxonomy -> HTTP status + code
+├── openapi.ts                # OpenAPI 3.1 document served at /openapi.json
+│
+├── linkedin/
+│   ├── client.ts             # authenticated Voyager HTTP client, throttle, retries
+│   ├── endpoints.ts          # endpoint catalogue + decorationIds + $type map
+│   ├── normalized.ts         # the normalized+json graph resolver
+│   ├── profileService.ts     # orchestrates the 4 calls, merges, degrades
+│   ├── publicProfile.ts      # logged-out JSON-LD fallback parser
+│   └── types.ts              # structural types for raw LinkedIn payloads
+│
+├── mappers/
+│   ├── primitives.ts         # dates, images, enums, rich text, pruning
+│   └── profile.ts            # LinkedIn entities -> this API's schema
+│
+├── schema/profile.ts         # the public contract (TypeScript + Zod input)
+├── routes/                   # profile + system routes
+├── middleware/               # api key, rate limit, error handler
+├── cache/memoryCache.ts      # TTL + LRU
+├── util/                     # URL parsing, throttle queue, backoff
+└── tools/selftest.ts         # offline tests — no credentials needed
+```
+
+The layering is deliberate: **client** knows HTTP and nothing about profiles, **normalized** knows the graph format and nothing about LinkedIn's schema, **mappers** know LinkedIn's schema and nothing about HTTP, and **profileService** is the only place that knows a profile takes several calls.
+
+---
+
+## Setup
+
+Requires Node.js 20+.
+
+```bash
+git clone https://github.com/YOUR-USERNAME/linkedin-profile-api.git
+cd linkedin-profile-api
+npm install
+
+cp .env.example .env
+# edit .env and paste your two LinkedIn cookies (see next section)
+
+npm run dev          # hot-reloading dev server on http://localhost:8080
+```
+
+Production:
+
+```bash
+npm run build
+npm start
+```
+
+Docker:
+
+```bash
+docker build -t linkedin-profile-api .
+docker run -p 8080:8080 --env-file .env linkedin-profile-api
+```
+
+### Environment variables
+
+Every variable is documented inline in [`.env.example`](.env.example). The ones that matter:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LINKEDIN_LI_AT` | — | **Required.** Your `li_at` session cookie. |
+| `LINKEDIN_JSESSIONID` | — | **Required.** Your `JSESSIONID` cookie; also the CSRF token. |
+| `PORT` | `8080` | HTTP port. |
+| `API_KEY` | *(empty)* | If set, `/api/*` requires `x-api-key`. Comma-separate for multiple keys. Empty = open API. |
+| `PROXY_URL` | *(empty)* | Outbound proxy. Strongly recommended in production. |
+| `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `1500` | Minimum gap between outbound LinkedIn calls. |
+| `CACHE_TTL_SECONDS` | `900` | Response cache TTL. `0` disables. |
+| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | `20` / `60000` | Per-IP limit on this API. |
+| `ENABLE_PUBLIC_FALLBACK` | `true` | Serve partial data from the public page when the session fails. |
+| `ENABLE_RAW_ENDPOINT` | `false` | Expose the unmapped Voyager payload for debugging. |
+
+**Nothing secret is committed.** `.env` is gitignored; the Render blueprint marks all secrets `sync: false` so they are entered in the dashboard.
+
+---
+
+## Getting your LinkedIn cookies
+
+1. Log into <https://www.linkedin.com> in a normal browser window.
+2. Open DevTools → **Application** (Chrome) or **Storage** (Firefox) → **Cookies** → `https://www.linkedin.com`.
+3. Copy two values:
+   - **`li_at`** — a long random string. → `LINKEDIN_LI_AT`
+   - **`JSESSIONID`** — looks like `"ajax:1234567890123456789"`. → `LINKEDIN_JSESSIONID`
+     *(You can paste it with or without the surrounding quotes; the app strips them.)*
+4. Put both in `.env`, restart, and confirm:
+
+```bash
+curl -s http://localhost:8080/health/session | jq
+# { "status": "ok", "sessionValid": true, ... }
+```
+
+**Notes.** Use a secondary account, not one you rely on. `li_at` lasts about a year but is invalidated if you log out everywhere or change your password. Logging in from a very different geography than your server can trigger a checkpoint — clear it once in a browser and the cookie keeps working.
+
+---
+
+## Deployment
+
+### Render (blueprint included)
+
+1. Push this repo to GitHub.
+2. Render Dashboard → **New** → **Blueprint** → select the repo. It reads [`render.yaml`](render.yaml).
+3. When prompted, paste `LINKEDIN_LI_AT` and `LINKEDIN_JSESSIONID` (and optionally `API_KEY`, `PROXY_URL`).
+4. Deploy. You get `https://<name>.onrender.com` with HTTPS terminated for you.
+5. Verify: `curl https://<name>.onrender.com/health/session`
+
+> On Render's free tier the instance sleeps after inactivity, so the first request after a pause takes ~30 s to cold-start.
+
+### Fly.io
+
+A [`fly.toml`](fly.toml) is included; Fly lets you pick a region whose egress LinkedIn treats less harshly.
+
+```bash
+fly launch --no-deploy
+fly secrets set LINKEDIN_LI_AT="…" LINKEDIN_JSESSIONID="…"
+fly deploy
+```
+
+### Anywhere else
+
+The [`Dockerfile`](Dockerfile) is a standard multi-stage build — non-root user, `tini` for signal handling, a `HEALTHCHECK` — and runs on any container host.
+
+---
+
+## API documentation
+
+Interactive summary at `/`. Machine-readable OpenAPI 3.1 at `/openapi.json`.
+
+### `GET /api/v1/profile`
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `url` | string | yes | Any LinkedIn member profile URL. Regional subdomains, tracking query strings and trailing sub-paths are all tolerated. A bare vanity name works too. |
+| `username` | string | — | Alias for `url`. |
+| `refresh` | boolean | — | Bypass the response cache. |
+| `compact` | boolean | — | Omit sections that came back empty. |
+
+```bash
+curl -s "https://YOUR-DEPLOYMENT/api/v1/profile?url=https://www.linkedin.com/in/williamhgates/" | jq
+```
+
+All of these resolve to the same profile:
+
+```
+https://www.linkedin.com/in/williamhgates/
+https://in.linkedin.com/in/williamhgates?originalSubdomain=in
+www.linkedin.com/in/williamhgates/detail/recent-activity/
+williamhgates
+```
+
+Response headers: `X-Cache: HIT|MISS`, `X-Profile-Completeness: full|partial`.
+
+### `POST /api/v1/profile`
+
+```bash
+curl -s -X POST https://YOUR-DEPLOYMENT/api/v1/profile \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://www.linkedin.com/in/williamhgates/"}' | jq
+```
+
+### `GET /api/v1/profile/raw`
+
+The unmapped Voyager payload. Returns `404` unless `ENABLE_RAW_ENDPOINT=true`. This is the fastest way to diagnose a mapping gap after LinkedIn changes a `decorationId`.
+
+### `GET /health`
+
+Liveness. Never calls LinkedIn — a platform health check must not consume the session's rate budget.
+
+### `GET /health/session`
+
+Readiness. Makes one `/voyager/api/me` call to prove the cookie still works. Returns `503` when it does not, so a monitor can alert you before users notice.
+
+### Authentication
+
+If `API_KEY` is set, send `x-api-key: <key>` (or `Authorization: Bearer <key>`) on `/api/*`. If it is unset the API is open, which is the sensible default for a demo deployment.
+
+---
+
+## Response schema
+
+The schema is designed around two rules:
+
+- **Absent means absent.** A field LinkedIn did not expose to the server's session is *omitted*, never `null`. Callers can distinguish "not visible" from "empty".
+- **Array sections always exist**, possibly empty, so client code needs no guards.
+
+```jsonc
+{
+  "meta": {
+    "requestedUrl": "https://www.linkedin.com/in/williamhgates/",
+    "publicIdentifier": "williamhgates",
+    "canonicalUrl": "https://www.linkedin.com/in/williamhgates/",
+    "sources": ["voyager-dash"],          // which strategies contributed
+    "cached": false,
+    "fetchedAt": "2026-08-30T07:42:33.819Z",
+    "durationMs": 1840,
+    "warnings": [],                        // anything that could not be loaded, and why
+    "completeness": "full"                 // "full" | "partial"
+  },
+
+  "profile": {
+    "publicIdentifier": "williamhgates",
+    "profileUrl": "https://www.linkedin.com/in/williamhgates/",
+    "profileUrn": "urn:li:fsd_profile:ACoAAA8BYqEB…",
+    "memberId": "ACoAAA8BYqEB…",
+    "firstName": "Bill",
+    "lastName": "Gates",
+    "fullName": "Bill Gates",
+    "pronouns": "He/Him",
+    "headline": "Chair, Gates Foundation",
+    "summary": "…",                        // the About section
+    "location": {
+      "full": "Seattle, Washington, United States",
+      "city": "Seattle", "state": "Washington", "country": "United States"
+    },
+    "industry": "Philanthropy",
+    "photo": {
+      "url": "https://media.licdn.com/…/800_800/…",   // largest rendition
+      "artifacts": [ { "width": 800, "height": 800, "url": "…" }, … ]
+    },
+    "backgroundImage": { "url": "…", "artifacts": [ … ] },
+    "followerCount": 40605730,
+    "connectionCount": 12,
+    "openToWork": false,
+    "premium": true,
+    "influencer": true,
+    "supportedLocales": ["en_US"],
+    "defaultLocale": "en_US"
+  },
+
+  "contact": {                             // only what the session may see
+    "emailAddress": "…",
+    "phoneNumbers": [ { "number": "…", "type": "Mobile" } ],
+    "websites":     [ { "url": "…", "label": "Personal" } ],
+    "twitterHandles": ["…"],
+    "birthDate": { "month": 10, "day": 28, "text": "Oct" }
+  },
+
+  "experience": [
+    {
+      "title": "Co-chair",
+      "company": {
+        "name": "Bill & Melinda Gates Foundation",
+        "urn": "urn:li:fsd_company:20416",
+        "url": "https://www.linkedin.com/company/bill-&-melinda-gates-foundation/",
+        "logo": { "url": "…", "artifacts": [ … ] },
+        "industry": "Philanthropy",
+        "staffCountRange": "1001-5000"
+      },
+      "employmentType": "Full-time",
+      "workplaceType": "Hybrid",
+      "location": "Seattle, Washington, United States",
+      "description": "…",
+      "dates": {
+        "start": { "year": 2000, "month": 1, "iso": "2000-01-01", "text": "Jan 2000" },
+        "current": true,
+        "durationMonths": 320,
+        "text": "Jan 2000 - Present · 26 yrs 8 mos"
+      },
+      "skills": ["Philanthropy", "Public Health"]
+    }
+  ],
+
+  "education":      [ { "school": "…", "degree": "…", "fieldOfStudy": "…", "grade": "…", "dates": { … } } ],
+  "skills":         [ { "name": "TypeScript", "endorsementCount": 34, "insights": [ … ] } ],
+  "certifications": [ { "name": "…", "authority": "…", "licenseNumber": "…", "url": "…", "dates": { … } } ],
+  "languages":      [ { "name": "Hindi", "proficiency": "Native or bilingual" } ],
+  "projects":       [ … ],
+  "publications":   [ … ],
+  "honors":         [ … ],
+  "courses":        [ … ],
+  "volunteer":      [ … ]
+}
+```
+
+### Dates
+
+LinkedIn's own dates are partial — many entries carry only a year. Rather than invent precision, every date is returned in three forms and you pick:
+
+```jsonc
+{ "year": 2021, "month": 3, "iso": "2021-03-01", "text": "Mar 2021" }
+```
+
+`iso` appears only when the date is complete enough to be unambiguous. Ranges add `current`, `durationMonths` (counted inclusively, the way LinkedIn counts tenure) and a rendered `text`.
+
+### Images
+
+Every image resolves LinkedIn's responsive descriptor into absolute URLs, largest first, with all renditions kept:
+
+```jsonc
+{ "url": "https://media.licdn.com/…/800_800/…",
+  "artifacts": [ { "width": 800, "height": 800, "url": "…" },
+                 { "width": 400, "height": 400, "url": "…" } ] }
+```
+
+These URLs are signed and **expire** (typically weeks). Re-fetch or download and re-host if you need them long-term.
+
+---
+
+## Error codes
+
+Every failure returns the same envelope:
+
+```json
+{ "error": { "code": "LINKEDIN_AUTH_FAILED", "message": "…", "details": {} } }
+```
+
+| Code | HTTP | Meaning | What to do |
+|---|---|---|---|
+| `INVALID_PROFILE_URL` | 400 | Not a `/in/` member profile URL | Fix the input. Company and school pages are rejected explicitly. |
+| `BAD_REQUEST` | 400 | Missing or malformed parameters | Fix the request. |
+| `UNAUTHORIZED` | 401 | Missing/invalid `x-api-key` | Send the key. |
+| `PROFILE_NOT_FOUND` | 404 | No such profile, or invisible to this session | Check the URL; some profiles are only visible to connections. |
+| `RATE_LIMITED` | 429 | This API's per-IP limit | Back off; honour `Retry-After`. |
+| `LINKEDIN_RATE_LIMITED` | 429 | LinkedIn throttling the server session (incl. status `999`) | Back off. Raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS`, add a proxy. |
+| `LINKEDIN_AUTH_FAILED` | 502 | Session cookie expired or revoked | Re-copy `li_at` from a browser and redeploy. |
+| `LINKEDIN_CHALLENGE` | 502 | CAPTCHA / checkpoint served | Log in from a browser on the same egress IP to clear it. |
+| `LINKEDIN_NOT_CONFIGURED` | 503 | No cookies set | Set `LINKEDIN_LI_AT` and `LINKEDIN_JSESSIONID`. |
+| `LINKEDIN_UNAVAILABLE` | 502 | Unexpected upstream response | Usually transient; retried automatically first. |
+| `UPSTREAM_TIMEOUT` | 504 | LinkedIn did not respond in time | Retry. |
+
+---
+
+## Testing
+
+```bash
+npm test          # typecheck + offline self-tests
+npm run selftest  # just the self-tests
+```
+
+The self-tests need **no credentials and no network**. They push a synthetic `normalized+json+2.1` payload — structurally faithful to a real Voyager response, with a deliberately shuffled `included` array and a decoy profile for another member — through the same resolver and mappers the live path uses:
+
+```
+URL parsing                     7 tests
+Dates                           4 tests
+Images                          1 test
+Voyager graph resolution       12 tests
+Public-page fallback            3 tests
+```
+
+They cover the things most likely to break silently: picking the right member out of a response containing several, flattening position groups **in rendered order**, decoding workplace-type URNs, inclusive tenure arithmetic, and never emitting `null`.
+
+This split is the point. If LinkedIn changes a `decorationId`, the live calls fail but the self-tests stay green — which tells you immediately that the break is upstream, not in your parsing.
+
+---
+
+## Known limitations
+
+**Fundamental to the approach**
+
+1. **Undocumented API.** Voyager is internal and unversioned in any public sense. LinkedIn can rename fields, bump a `decorationId`, or move a section to GraphQL without notice. Recovery is usually a one-line change in `src/linkedin/endpoints.ts`, but it *will* be needed eventually.
+2. **You only see what the account sees.** Voyager returns exactly what the logged-in member is allowed to view. Email and phone are typically visible only for 1st-degree connections; some profiles are restricted to their network entirely. This is a data-visibility limit, not a bug — anything missing is listed in `meta.warnings`.
+3. **Session lifetime.** `li_at` lasts about a year but dies on logout-everywhere or a password change. `/health/session` exists to catch this before your users do.
+4. **Rate limits are real and account-scoped.** LinkedIn tolerates roughly 1–2 profile fetches per minute per session, and hundreds per day at most. Sustained bursts get the *account* restricted, not just the request. The default 1.5 s spacing and 15-minute cache are conservative on purpose. High volume needs multiple accounts and residential proxies — out of scope here.
+5. **Datacenter IPs get challenged.** Render/Fly/AWS ranges are well known to LinkedIn and are challenged far more aggressively than residential ones. `PROXY_URL` exists for this.
+
+**Scope choices**
+
+6. **Members only.** `/company/…` and `/school/…` URLs are rejected with a clear message. Company data lives behind a different endpoint family.
+7. **Not fetched:** recommendations, posts/activity, connections list, "people also viewed", and interests. All are separate paginated endpoints; each would add another rate-limited round trip for data outside the brief.
+8. **Nested pagination is not exhaustively followed.** LinkedIn caps nested collections per response. A member with 90 skills may return the first tranche. Top-level sections are complete for typical profiles.
+9. **`profileView` fallback is thin.** The legacy endpoint is retained as a second attempt, but LinkedIn no longer populates every section there for modern accounts.
+10. **Locale handling is partial.** `x-li-lang` is sent, but multi-locale profiles nest translations under `multiLocale*` keys that this API does not currently surface — you get the profile's default locale.
+11. **In-memory cache.** Fine for one instance; scaling horizontally would want Redis. Swapping it is a single module.
+12. **Signed image URLs expire.** Re-fetch or re-host for long-term use.
+
+**Public fallback**
+
+13. **Partial by nature.** When the session fails, the logged-out page gives name, headline, photo, follower count, employers and schools — no skills, certifications, languages or descriptions. LinkedIn also masks job titles as `********` for anonymous visitors; those are dropped rather than reported. Always check `meta.completeness`.
+
+---
+
+## Legal and ethical note
+
+This project was built for an engineering challenge that explicitly asked for LinkedIn's APIs to be reverse engineered using one's own credentials.
+
+Automated access is contrary to LinkedIn's User Agreement, and this reads only data the authenticated account can already see in a browser. It is intended for evaluation and learning, not for bulk collection or resale of personal data. If you deploy it, use your own account, keep volumes low, respect the privacy of the people whose profiles you fetch, and stay on the right side of the data-protection law that applies to you.
+
+Credentials never enter the repository: `.env` is gitignored, and the deployment blueprints take secrets from the platform's secret store.
+
+---
+
+## License
+
+MIT

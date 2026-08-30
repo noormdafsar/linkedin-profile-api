@@ -1,0 +1,42 @@
+# Render blueprint. Push this repo, then: Render Dashboard -> New -> Blueprint.
+# Secrets are marked `sync: false`, so Render prompts for them at deploy time
+# and never stores them in git.
+services:
+  - type: web
+    name: linkedin-profile-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+
+      # ── Secrets: entered in the Render dashboard, never committed ──
+      - key: LINKEDIN_LI_AT
+        sync: false
+      - key: LINKEDIN_JSESSIONID
+        sync: false
+      # Optional: an API key to gate this deployment.
+      - key: API_KEY
+        sync: false
+      # Optional but recommended — LinkedIn throttles datacenter IPs hard.
+      - key: PROXY_URL
+        sync: false
+
+      # ── Tuning ──
+      - key: LINKEDIN_MIN_REQUEST_INTERVAL_MS
+        value: "2000"
+      - key: CACHE_TTL_SECONDS
+        value: "900"
+      - key: RATE_LIMIT_MAX
+        value: "20"
+      - key: ENABLE_PUBLIC_FALLBACK
+        value: "true"
+      - key: ENABLE_RAW_ENDPOINT
+        value: "false"

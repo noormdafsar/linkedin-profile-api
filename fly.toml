@@ -1,0 +1,35 @@
+# Optional alternative to Render. Fly lets you pick a region whose egress IPs
+# LinkedIn treats less harshly than a shared cloud range.
+#
+#   fly launch --no-deploy
+#   fly secrets set LINKEDIN_LI_AT=... LINKEDIN_JSESSIONID=...
+#   fly deploy
+app = "linkedin-profile-api"
+primary_region = "bom"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  LINKEDIN_MIN_REQUEST_INTERVAL_MS = "2000"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

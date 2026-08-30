@@ -1,0 +1,303 @@
+import { ProxyAgent, type Dispatcher } from 'undici';
+import { config } from '../config';
+import { logger } from '../logger';
+import {
+  linkedinAuthFailed,
+  linkedinChallenge,
+  linkedinNotConfigured,
+  linkedinRateLimited,
+  linkedinUnavailable,
+  profileNotFound,
+  upstreamTimeout,
+  AppError,
+} from '../errors';
+import { backoffDelay, sleep, ThrottleQueue } from '../util/async';
+import { LINKEDIN_ORIGIN } from './endpoints';
+import type { LiResponse } from './types';
+
+/**
+ * Authenticated HTTP client for LinkedIn's Voyager API.
+ *
+ * ## How the auth actually works
+ * Voyager does not use OAuth or bearer tokens. It trusts the same cookies the
+ * web app holds, plus one anti-CSRF echo:
+ *
+ *   Cookie:      li_at=<session>; JSESSIONID="ajax:1234..."
+ *   csrf-token:  ajax:1234...        <- JSESSIONID, quotes stripped
+ *
+ * `li_at` is the actual session (valid ~1 year). `JSESSIONID` is echoed back in
+ * the `csrf-token` header; a mismatch is a hard 403. Add
+ * `x-restli-protocol-version: 2.0.0` so Rest.li parses the List(...)-style
+ * query grammar, and the `accept` header that selects the normalised graph
+ * encoding instead of a deeply nested document.
+ *
+ * ## Looking like a browser rather than a bot
+ * - Every request carries a plausible Host, Referer, sec-fetch-* and
+ *   user-agent, because Voyager 400s on a missing Host and scores the rest.
+ * - All calls funnel through one {@link ThrottleQueue} so concurrent API
+ *   requests can never burst against LinkedIn.
+ * - Redirects are *not* followed: a 302 to /checkpoint/... or /uas/login is how
+ *   LinkedIn signals "expired session" or "prove you are human", and following
+ *   it would turn a diagnosable failure into an HTML 200.
+ */
+
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+export interface FetchOptions {
+  /** Sent as `Referer`; LinkedIn cross-checks it against the resource. */
+  referer?: string;
+  /** Extra headers merged last. */
+  headers?: Record<string, string>;
+  /** Treat 404 as "no data" and resolve to `null` instead of throwing. */
+  optional?: boolean;
+}
+
+export class VoyagerClient {
+  private readonly queue = new ThrottleQueue(config.linkedin.minRequestIntervalMs);
+  private readonly dispatcher?: Dispatcher;
+
+  constructor() {
+    if (config.proxyUrl) {
+      this.dispatcher = new ProxyAgent(config.proxyUrl);
+      logger.info({ proxy: redactProxy(config.proxyUrl) }, 'Routing LinkedIn traffic through proxy');
+    }
+  }
+
+  get configured(): boolean {
+    return config.linkedin.configured;
+  }
+
+  /** The cookie header LinkedIn's own web client would send. */
+  private cookieHeader(): string {
+    const parts = [`li_at=${config.linkedin.liAt}`, `JSESSIONID="${config.linkedin.jsessionid}"`];
+    if (config.linkedin.extraCookies) parts.push(config.linkedin.extraCookies);
+    return parts.join('; ');
+  }
+
+  private baseHeaders(opts: FetchOptions): Record<string, string> {
+    return {
+      accept: 'application/vnd.linkedin.normalized+json+2.1',
+      'accept-language': 'en-US,en;q=0.9',
+      'csrf-token': config.linkedin.jsessionid,
+      'x-restli-protocol-version': '2.0.0',
+      'x-li-lang': config.linkedin.locale,
+      'x-li-track': JSON.stringify({
+        clientVersion: '1.13.20000',
+        mpVersion: '1.13.20000',
+        osName: 'web',
+        timezoneOffset: 0,
+        deviceFormFactor: 'DESKTOP',
+        mpName: 'voyager-web',
+      }),
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-site': 'same-origin',
+      'user-agent': USER_AGENT,
+      // Voyager returns "400 invalid hostname" without an explicit Host.
+      host: 'www.linkedin.com',
+      referer: opts.referer ?? `${LINKEDIN_ORIGIN}/feed/`,
+      cookie: this.cookieHeader(),
+      ...opts.headers,
+    };
+  }
+
+  /**
+   * Fetch a Voyager JSON endpoint. Resolves to the parsed body, or `null` when
+   * `optional` is set and LinkedIn has nothing for that resource.
+   */
+  async fetchJson(url: string, opts: FetchOptions = {}): Promise<LiResponse | null> {
+    if (!this.configured) throw linkedinNotConfigured();
+
+    return this.queue.run(async () => {
+      let lastError: unknown;
+
+      for (let attempt = 0; attempt <= config.linkedin.maxRetries; attempt++) {
+        if (attempt > 0) await sleep(backoffDelay(attempt));
+
+        try {
+          return await this.attempt(url, opts);
+        } catch (err) {
+          lastError = err;
+          // Only transient upstream conditions are worth retrying. Auth
+          // failures, challenges and 404s will not improve on a second try.
+          if (err instanceof AppError && !isRetryable(err)) throw err;
+          logger.warn(
+            { url: shortUrl(url), attempt, err: (err as Error)?.message },
+            'Voyager request failed, retrying'
+          );
+        }
+      }
+
+      throw lastError instanceof AppError
+        ? lastError
+        : linkedinUnavailable((lastError as Error)?.message);
+    });
+  }
+
+  private async attempt(url: string, opts: FetchOptions): Promise<LiResponse | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.linkedin.timeoutMs);
+    const startedAt = Date.now();
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: this.baseHeaders(opts),
+        redirect: 'manual',
+        signal: controller.signal,
+        // undici honours a per-request dispatcher; the DOM typings omit it.
+        ...(this.dispatcher ? ({ dispatcher: this.dispatcher } as object) : {}),
+      });
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') throw upstreamTimeout();
+      throw linkedinUnavailable(`Network error: ${(err as Error)?.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    logger.debug(
+      { url: shortUrl(url), status: response.status, ms: Date.now() - startedAt },
+      'Voyager response'
+    );
+
+    this.assertNotChallenged(response);
+
+    if (response.status === 404) {
+      if (opts.optional) return null;
+      throw profileNotFound(shortUrl(url));
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw linkedinAuthFailed(`Voyager returned ${response.status}.`);
+    }
+
+    // 999 is LinkedIn's bespoke "request denied" anti-scraping status.
+    if (response.status === 429 || response.status === 999) {
+      const retryAfter = Number(response.headers.get('retry-after')) || 60;
+      throw linkedinRateLimited(retryAfter);
+    }
+
+    if (response.status >= 500) {
+      throw linkedinUnavailable(`Voyager returned ${response.status}.`);
+    }
+
+    if (!response.ok) {
+      const body = await safeText(response);
+      throw linkedinUnavailable(`Voyager returned ${response.status}: ${body.slice(0, 200)}`);
+    }
+
+    const text = await safeText(response);
+    if (!text.trim()) {
+      if (opts.optional) return null;
+      throw linkedinUnavailable('Voyager returned an empty body.');
+    }
+
+    let parsed: LiResponse;
+    try {
+      parsed = JSON.parse(text) as LiResponse;
+    } catch {
+      // A 200 that is HTML means we were silently handed a login wall.
+      if (/^\s*</.test(text)) throw linkedinAuthFailed('Voyager returned HTML instead of JSON.');
+      throw linkedinUnavailable('Voyager returned malformed JSON.');
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw linkedinUnavailable('Voyager returned an unexpected payload shape.');
+    }
+
+    return parsed;
+  }
+
+  /**
+   * A manual-redirect response pointing at the login or checkpoint flow is
+   * LinkedIn telling us the session is dead or challenged. Distinguish the two
+   * so the operator knows whether to refresh a cookie or clear a CAPTCHA.
+   */
+  private assertNotChallenged(response: Response): void {
+    if (response.status < 300 || response.status >= 400) return;
+    const location = response.headers.get('location') ?? '';
+    if (/checkpoint|challenge|captcha/i.test(location)) throw linkedinChallenge();
+    if (/login|uas\/login|authwall/i.test(location)) {
+      throw linkedinAuthFailed(`Redirected to login (${location}).`);
+    }
+    throw linkedinUnavailable(`Unexpected redirect to ${location || 'unknown location'}.`);
+  }
+
+  /**
+   * Fetch the logged-out public profile page as HTML. Used by the degraded
+   * fallback path; deliberately sends no cookies so LinkedIn serves the
+   * anonymous version with its JSON-LD block intact.
+   */
+  async fetchPublicHtml(url: string): Promise<string | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.linkedin.timeoutMs);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'accept-language': 'en-US,en;q=0.9',
+          'user-agent': USER_AGENT,
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+        ...(this.dispatcher ? ({ dispatcher: this.dispatcher } as object) : {}),
+      });
+      if (!response.ok) return null;
+      return await response.text();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Cheap liveness probe for the configured session. */
+  async checkSession(): Promise<{ ok: boolean; reason?: string }> {
+    if (!this.configured) return { ok: false, reason: 'LinkedIn cookies are not configured.' };
+    try {
+      await this.fetchJson(`${LINKEDIN_ORIGIN}/voyager/api/me`, { optional: true });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err instanceof AppError ? err.message : String(err) };
+    }
+  }
+}
+
+function isRetryable(err: AppError): boolean {
+  return err.code === 'LINKEDIN_UNAVAILABLE' || err.code === 'UPSTREAM_TIMEOUT';
+}
+
+async function safeText(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return '';
+  }
+}
+
+function shortUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.pathname}${u.search.slice(0, 80)}`;
+  } catch {
+    return url.slice(0, 120);
+  }
+}
+
+function redactProxy(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.username || u.password) {
+      u.username = '***';
+      u.password = '***';
+    }
+    return u.toString();
+  } catch {
+    return '[invalid proxy url]';
+  }
+}
+
+export const voyagerClient = new VoyagerClient();

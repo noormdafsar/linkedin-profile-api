@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LinkedIn Profile API</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fbfbfa;
+        --panel: #ffffff;
+        --ink: #1c1c1a;
+        --muted: #6b6b63;
+        --line: #e4e4de;
+        --accent: #c8532b;
+        --code-bg: #f4f4f1;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #171714;
+          --panel: #201f1c;
+          --ink: #eeeee8;
+          --muted: #a3a39a;
+          --line: #33322d;
+          --accent: #e8825c;
+          --code-bg: #14140f;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 16px/1.65 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      .wrap { max-width: 820px; margin: 0 auto; padding: 56px 24px 80px; }
+      header { border-bottom: 1px solid var(--line); padding-bottom: 28px; margin-bottom: 36px; }
+      h1 { font-size: 1.9rem; margin: 0 0 8px; letter-spacing: -0.02em; }
+      .tagline { color: var(--muted); margin: 0; }
+      h2 { font-size: 1.05rem; margin: 40px 0 12px; letter-spacing: -0.01em; }
+      p { margin: 0 0 14px; }
+      code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.86rem; }
+      code { background: var(--code-bg); padding: 2px 6px; border-radius: 4px; }
+      pre {
+        background: var(--code-bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 14px 16px;
+        overflow-x: auto;
+        margin: 0 0 16px;
+      }
+      pre code { background: none; padding: 0; }
+      table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 0.9rem; }
+      th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+      td:first-child { white-space: nowrap; }
+      .method { color: var(--accent); font-weight: 600; }
+      a { color: var(--accent); }
+      .note {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-left: 3px solid var(--accent);
+        border-radius: 0 8px 8px 0;
+        padding: 14px 18px;
+        margin: 0 0 16px;
+        font-size: 0.92rem;
+      }
+      footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
+      ul { margin: 0 0 14px; padding-left: 22px; }
+      li { margin-bottom: 6px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>LinkedIn Profile API</h1>
+        <p class="tagline">
+          Give it a LinkedIn profile URL, get the profile back as structured JSON.
+        </p>
+      </header>
+
+      <h2>Quick start</h2>
+      <pre><code>curl -s "https://YOUR-DEPLOYMENT/api/v1/profile?url=https://www.linkedin.com/in/williamhgates/" | jq</code></pre>
+
+      <h2>Endpoints</h2>
+      <table>
+        <thead>
+          <tr><th>Route</th><th>What it does</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="method">GET</span> <code>/api/v1/profile</code></td>
+            <td>
+              Fetch a profile. <code>?url=</code> takes any LinkedIn member URL;
+              <code>?refresh=true</code> skips the cache; <code>?compact=true</code>
+              omits empty sections.
+            </td>
+          </tr>
+          <tr>
+            <td><span class="method">POST</span> <code>/api/v1/profile</code></td>
+            <td>Same, with <code>{"url": "…"}</code> in a JSON body.</td>
+          </tr>
+          <tr>
+            <td><span class="method">GET</span> <code>/api/v1/profile/raw</code></td>
+            <td>Unmapped Voyager payload. Disabled unless <code>ENABLE_RAW_ENDPOINT=true</code>.</td>
+          </tr>
+          <tr>
+            <td><span class="method">GET</span> <code>/health</code></td>
+            <td>Liveness. Never touches LinkedIn.</td>
+          </tr>
+          <tr>
+            <td><span class="method">GET</span> <code>/health/session</code></td>
+            <td>Readiness — confirms the server's LinkedIn cookie is still valid. 503 when it is not.</td>
+          </tr>
+          <tr>
+            <td><span class="method">GET</span> <code>/openapi.json</code></td>
+            <td>Full OpenAPI 3.1 description.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Response shape</h2>
+      <pre><code>{
+  "meta": {
+    "publicIdentifier": "williamhgates",
+    "sources": ["voyager-dash"],
+    "completeness": "full",
+    "cached": false,
+    "durationMs": 1840,
+    "warnings": []
+  },
+  "profile": {
+    "fullName": "Bill Gates",
+    "headline": "Co-chair, Bill &amp; Melinda Gates Foundation",
+    "summary": "…",
+    "location": { "full": "Seattle, Washington, United States" },
+    "photo": { "url": "https://media.licdn.com/…", "artifacts": [ … ] }
+  },
+  "experience": [ { "title": "…", "company": { "name": "…" }, "dates": { … } } ],
+  "education": [ … ],
+  "skills": [ { "name": "…", "endorsementCount": 42 } ],
+  "certifications": [ … ],
+  "languages": [ … ],
+  "projects": [], "publications": [], "honors": [], "courses": [], "volunteer": []
+}</code></pre>
+
+      <div class="note">
+        <strong>Absent means absent.</strong> A field LinkedIn did not expose to the server's
+        session is omitted rather than set to <code>null</code>, so you can tell "not visible"
+        apart from "empty". Array sections are always present, possibly empty. Anything the
+        server could not load is explained in <code>meta.warnings</code>.
+      </div>
+
+      <h2>Errors</h2>
+      <p>Every failure returns the same envelope with a stable <code>code</code>:</p>
+      <pre><code>{ "error": { "code": "LINKEDIN_AUTH_FAILED", "message": "…" } }</code></pre>
+      <ul>
+        <li><code>INVALID_PROFILE_URL</code> — 400, the input is not a <code>/in/</code> profile URL.</li>
+        <li><code>PROFILE_NOT_FOUND</code> — 404, no such profile or it is invisible to this session.</li>
+        <li><code>RATE_LIMITED</code> — 429, this API's own per-IP limit.</li>
+        <li><code>LINKEDIN_RATE_LIMITED</code> — 429, LinkedIn is throttling the server session.</li>
+        <li><code>LINKEDIN_AUTH_FAILED</code> — 502, the session cookie expired; it needs refreshing.</li>
+        <li><code>LINKEDIN_CHALLENGE</code> — 502, LinkedIn served a CAPTCHA/checkpoint.</li>
+      </ul>
+
+      <footer>
+        Built for the Tross engineering challenge. Source and setup notes are in the
+        repository README. Use responsibly and within LinkedIn's terms.
+      </footer>
+    </div>
+  </body>
+</html>

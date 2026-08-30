@@ -1,0 +1,52 @@
+import { Router } from 'express';
+import { config } from '../config';
+import { asyncHandler } from '../middleware';
+import { voyagerClient } from '../linkedin/client';
+import { profileService } from '../linkedin/profileService';
+import { openApiDocument } from '../openapi';
+
+export const systemRouter = Router();
+
+const startedAt = Date.now();
+
+/**
+ * Liveness. Deliberately does *not* touch LinkedIn: a platform health check
+ * must not consume the session's rate budget, and the process being up is a
+ * separate question from the cookie being valid.
+ */
+systemRouter.get('/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+    version: process.env['npm_package_version'] ?? '1.0.0',
+    environment: config.env,
+    linkedinConfigured: voyagerClient.configured,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+/**
+ * Readiness. This one *does* hit LinkedIn (a single `/me` call) to prove the
+ * session cookie still works — the failure mode this API is most likely to hit
+ * in production. Returns 503 when the session is dead so a monitor can alert.
+ */
+systemRouter.get(
+  '/health/session',
+  asyncHandler(async (_req, res) => {
+    const session = await voyagerClient.checkSession();
+    res.status(session.ok ? 200 : 503).json({
+      status: session.ok ? 'ok' : 'degraded',
+      linkedinConfigured: voyagerClient.configured,
+      sessionValid: session.ok,
+      ...(session.reason ? { reason: session.reason } : {}),
+      publicFallbackEnabled: config.features.publicFallback,
+      cache: profileService.cacheStats(),
+      timestamp: new Date().toISOString(),
+    });
+  })
+);
+
+/** Machine-readable API description. */
+systemRouter.get('/openapi.json', (_req, res) => {
+  res.json(openApiDocument);
+});
