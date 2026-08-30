@@ -13,6 +13,7 @@ curl -s "https://YOUR-DEPLOYMENT/api/v1/profile?url=https://www.linkedin.com/in/
 ## Table of contents
 
 - [Approach: how the reverse engineering works](#approach-how-the-reverse-engineering-works)
+- [Web UI](#web-ui)
 - [Architecture](#architecture)
 - [Setup](#setup)
 - [Getting your LinkedIn cookies](#getting-your-linkedin-cookies)
@@ -138,6 +139,37 @@ LinkedIn also redacts job titles as literal `********` for anonymous visitors; t
 
 ---
 
+## Web UI
+
+The deployment serves a React front end at `/` alongside the API — same origin, same deploy, one URL to submit.
+
+It is not decoration. The point of the page is to make the thing legible while it runs:
+
+- **Paste a URL, watch it work.** The status line reports elapsed time and what stage the request is at. It does *not* show a percentage bar, because a single HTTP call reports no progress and an invented percentage is a lie the reader can feel when it stalls at 90%.
+- **A panel for what the server actually did** — which upstream path answered (`voyager-dash` vs the degraded `public-page`), whether the cache was hit, how long it took, and whether the result is `full` or `partial`.
+- **Warnings are shown, not hidden.** Anything LinkedIn refused for this session appears verbatim, with the note that a missing section means "refused", not "empty".
+- **Rendered and raw side by side.** A profile card with the images, timeline and skill chips; and the untouched JSON with a copy button. Nothing is added client-side, so the two always agree.
+- **Errors explain themselves.** Each `code` is restated in terms of what it means for a visitor, who cannot refresh a server cookie.
+
+Beneath the tester sit the product sections: how the reverse engineering works, the response schema, API docs with copyable snippets, and the limitations.
+
+### Working on it
+
+```bash
+npm run dev          # API on :8080
+npm run dev:ui       # UI on :5173, proxying /api and /health to :8080
+```
+
+The Vite dev server proxies API paths, so the UI's `fetch` calls are same-origin in development exactly as they are in production — there is no base-URL branch to get wrong.
+
+```bash
+npm run build        # builds the API, then the UI into ui/dist
+```
+
+Express serves `ui/dist` when it exists and falls back to the dependency-free page in `public/`, so a deploy that skips the UI step degrades to plain docs rather than a 404 at the root.
+
+---
+
 ## Architecture
 
 ```
@@ -165,7 +197,22 @@ src/
 ├── middleware/               # api key, rate limit, error handler
 ├── cache/memoryCache.ts      # TTL + LRU
 ├── util/                     # URL parsing, throttle queue, backoff
-└── tools/selftest.ts         # offline tests — no credentials needed
+└── tools/
+    ├── selftest.ts           # offline tests — no credentials needed
+    └── diagnose.ts           # live check of the configured LinkedIn session
+
+ui/                           # React + Vite front end, built into ui/dist
+├── src/
+│   ├── App.tsx               # composition, request state, abort handling
+│   ├── lib/                  # API client + a copy of the response contract
+│   └── components/
+│       ├── Hero.tsx          # headline, form, live request status
+│       ├── Result.tsx        # transparency panel + rendered/raw toggle
+│       ├── ProfileCard.tsx   # the rendered profile
+│       ├── JsonViewer.tsx    # highlighted raw JSON
+│       ├── Sections.tsx      # how it works, schema, limitations
+│       └── ApiDocs.tsx       # endpoints, snippets, error codes
+└── vite.config.ts            # dev proxy to the API on :8080
 ```
 
 The layering is deliberate: **client** knows HTTP and nothing about profiles, **normalized** knows the graph format and nothing about LinkedIn's schema, **mappers** know LinkedIn's schema and nothing about HTTP, and **profileService** is the only place that knows a profile takes several calls.

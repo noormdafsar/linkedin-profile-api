@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
@@ -53,7 +54,16 @@ export function createApp() {
   app.use('/', systemRouter);
   app.use('/api/v1', profileRouter);
 
-  // Human-facing landing page with usage examples.
+  /*
+   * The UI. `ui/dist` is the built React app; `public` holds a dependency-free
+   * fallback page. Serving both, in that order, means the API still presents
+   * something usable if the UI build was skipped — a deploy that forgets the
+   * UI step degrades to plain docs rather than to a 404 at the root.
+   */
+  const uiDir = path.join(__dirname, '..', 'ui', 'dist');
+  if (fs.existsSync(uiDir)) {
+    app.use(express.static(uiDir, { index: 'index.html' }));
+  }
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
 
   app.use(notFoundHandler);

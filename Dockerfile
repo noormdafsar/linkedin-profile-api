@@ -9,7 +9,14 @@ RUN npm ci
 
 COPY tsconfig.json ./
 COPY src ./src
-RUN npm run build
+RUN npm run build:api
+
+# The UI is a separate workspace with its own lockfile, built after the API so
+# a UI change does not invalidate the API layer's cache.
+COPY ui/package*.json ./ui/
+RUN npm --prefix ui ci
+COPY ui ./ui
+RUN npm --prefix ui run build
 
 # Drop dev dependencies from the tree we are about to copy forward.
 RUN npm prune --omit=dev
@@ -27,6 +34,7 @@ RUN apk add --no-cache tini
 
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/ui/dist ./ui/dist
 COPY package.json ./
 COPY public ./public
 

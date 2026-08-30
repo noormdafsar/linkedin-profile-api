@@ -8,3 +8,5 @@ dist
 .vscode
 .idea
 README.md
+ui/node_modules
+ui/dist

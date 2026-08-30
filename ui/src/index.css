@@ -1,0 +1,130 @@
+@import 'tailwindcss';
+
+/*
+ * Palette. One vivid brand ramp (indigo → violet) with a warm amber accent for
+ * anything that needs to interrupt the reader — warnings, the "partial result"
+ * state. Everything else is neutral, so the colour that does appear carries
+ * meaning rather than decoration.
+ */
+@theme {
+  --color-brand-50: #eef2ff;
+  --color-brand-100: #e0e7ff;
+  --color-brand-200: #c7d2fe;
+  --color-brand-300: #a5b4fc;
+  --color-brand-400: #818cf8;
+  --color-brand-500: #6366f1;
+  --color-brand-600: #4f46e5;
+  --color-brand-700: #4338ca;
+  --color-brand-800: #3730a3;
+  --color-brand-900: #312e81;
+
+  --color-plum-400: #c084fc;
+  --color-plum-500: #a855f7;
+  --color-plum-600: #9333ea;
+
+  --color-flame-400: #fb923c;
+  --color-flame-500: #f97316;
+  --color-flame-600: #ea580c;
+
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    /* The sticky header must not cover a section when jumped to. */
+    scroll-padding-top: 5rem;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  /* Respect a reader who has asked the OS to stop moving things. */
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .container-page {
+    @apply mx-auto w-full max-w-6xl px-5 sm:px-8;
+  }
+
+  .card {
+    @apply rounded-2xl border border-slate-200 bg-white shadow-sm;
+  }
+
+  /* Wide content — tables, code, diagrams — scrolls inside itself so the page
+     body never gains a horizontal scrollbar on a phone. */
+  .scroll-x {
+    @apply overflow-x-auto;
+  }
+}
+
+/* The mesh behind the hero. Three offset radial gradients read as one soft
+   wash; a single linear gradient looks flat at this size. */
+.hero-mesh {
+  background-image:
+    radial-gradient(at 18% 12%, rgb(99 102 241 / 0.28) 0px, transparent 55%),
+    radial-gradient(at 82% 8%, rgb(168 85 247 / 0.24) 0px, transparent 50%),
+    radial-gradient(at 55% 88%, rgb(249 115 22 / 0.14) 0px, transparent 55%);
+}
+
+.text-gradient {
+  @apply bg-gradient-to-r from-brand-600 via-plum-500 to-flame-500 bg-clip-text text-transparent;
+}
+
+/* Indeterminate progress: the request has no percentage to report, so the bar
+   sweeps rather than fills. Claiming a percentage we cannot measure would be
+   a lie the reader can feel when it stalls at 90%. */
+@keyframes sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(400%);
+  }
+}
+.animate-sweep {
+  animation: sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(99 102 241 / 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgb(99 102 241 / 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(99 102 241 / 0);
+  }
+}
+.animate-pulse-ring {
+  animation: pulse-ring 1.8s ease-out infinite;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-rise {
+  animation: rise 0.35s ease-out both;
+}
