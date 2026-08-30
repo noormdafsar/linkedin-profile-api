@@ -25,6 +25,7 @@ import {
 } from '../mappers/profile';
 import { parseProfileInput } from '../util/url';
 import { parsePublicProfileHtml } from '../linkedin/publicProfile';
+import { deletesSessionCookie, sameResource } from '../linkedin/client';
 import { formatDuration, toDateRange, toImage } from '../mappers/primitives';
 import type { LiResponse } from '../linkedin/types';
 
@@ -371,6 +372,33 @@ test('omits absent fields entirely rather than emitting null', () => {
   const json = JSON.stringify(profile);
   assert.ok(!json.includes('null'), 'profile JSON should contain no nulls');
   assert.ok(!('openToWork' in profile), 'unknown booleans should be omitted');
+});
+
+/* ────────────────────── LinkedIn failure-mode signals ──────────────────── */
+
+section('Session failure signals');
+
+const withCookies = (cookies: string[]) =>
+  new Response(null, { status: 302, headers: cookies.map((c) => ['set-cookie', c] as [string, string]) });
+
+test('detects the li_at expiry LinkedIn sends when it rejects a session', () => {
+  const response = withCookies([
+    'li_at=delete me; Version=1; Path=/; Domain=.www.linkedin.com; Expires=Thu, 01-Jan-1970 00:00:00 GMT; Max-Age=0; Secure',
+  ]);
+  assert.equal(deletesSessionCookie(response), true);
+});
+
+test('does not mistake a normal cookie refresh for an expiry', () => {
+  const response = withCookies(['lidc="b=TGST08:s=T"; Path=/', 'bcookie="v=2&abc"; Path=/']);
+  assert.equal(deletesSessionCookie(response), false);
+});
+
+test('recognises a redirect back to the same resource', () => {
+  const me = 'https://www.linkedin.com/voyager/api/me';
+  assert.equal(sameResource(me, me), true);
+  assert.equal(sameResource('/voyager/api/me', me), true, 'relative Location must resolve');
+  assert.equal(sameResource('https://www.linkedin.com/checkpoint/lg/login', me), false);
+  assert.equal(sameResource('', me), false);
 });
 
 /* ─────────────────────── public-page fallback parser ───────────────────── */

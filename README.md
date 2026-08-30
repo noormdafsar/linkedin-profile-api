@@ -21,6 +21,7 @@ curl -s "https://YOUR-DEPLOYMENT/api/v1/profile?url=https://www.linkedin.com/in/
 - [Response schema](#response-schema)
 - [Error codes](#error-codes)
 - [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
 - [Known limitations](#known-limitations)
 - [Legal and ethical note](#legal-and-ethical-note)
 
@@ -115,7 +116,7 @@ LinkedIn also redacts job titles as literal `********` for anonymous visitors; t
 
 - **One serialised queue.** Every outbound LinkedIn call, no matter how many API requests are in flight, goes through a single throttle that guarantees a minimum gap between requests (`LINKEDIN_MIN_REQUEST_INTERVAL_MS`, default 1.5 s). Bursts are what get sessions flagged.
 - **A full browser header set.** Plausible `user-agent`, `referer`, `sec-fetch-*`, `x-li-track` and `Host`.
-- **Redirects are not followed.** A `302` to `/checkpoint/…` or `/uas/login` is how LinkedIn signals "challenged" or "expired". Following it would turn a diagnosable failure into an HTML `200`; instead each maps to a distinct error code.
+- **Redirects are not followed, they are read as signals.** Voyager never legitimately redirects a successful call, so every `3xx` means something specific: `/checkpoint/…` is a CAPTCHA, `/uas/login` is an anonymous request, and — the non-obvious one — a `302` back to *the same URL* carrying `Set-Cookie: li_at=delete me` is LinkedIn rejecting and expiring the session token. Each maps to a distinct error code instead of a vague upstream failure. See [Troubleshooting](#troubleshooting).
 - **Status `999`** — LinkedIn's bespoke anti-scraping status — is treated as rate limiting, with `Retry-After`.
 - **Response caching** (15 min default) so repeated lookups never reach LinkedIn twice.
 - **Optional proxy** (`PROXY_URL`) for a residential egress IP.
@@ -214,7 +215,13 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
    - **`li_at`** — a long random string. → `LINKEDIN_LI_AT`
    - **`JSESSIONID`** — looks like `"ajax:1234567890123456789"`. → `LINKEDIN_JSESSIONID`
      *(You can paste it with or without the surrounding quotes; the app strips them.)*
-4. Put both in `.env`, restart, and confirm:
+4. Put both in `.env`, then verify with the built-in diagnosis:
+
+```bash
+npm run diagnose
+```
+
+This makes one live call and reports exactly what LinkedIn said — and, if it is unhappy, what to do about it. Once it prints `OK`, the running server agrees:
 
 ```bash
 curl -s http://localhost:8080/health/session | jq
@@ -456,6 +463,7 @@ Every failure returns the same envelope:
 ```bash
 npm test          # typecheck + offline self-tests
 npm run selftest  # just the self-tests
+npm run diagnose  # live check of the configured LinkedIn session
 ```
 
 The self-tests need **no credentials and no network**. They push a synthetic `normalized+json+2.1` payload — structurally faithful to a real Voyager response, with a deliberately shuffled `included` array and a decoy profile for another member — through the same resolver and mappers the live path uses:
@@ -471,6 +479,53 @@ Public-page fallback            3 tests
 They cover the things most likely to break silently: picking the right member out of a response containing several, flattening position groups **in rendered order**, decoding workplace-type URNs, inclusive tenure arithmetic, and never emitting `null`.
 
 This split is the point. If LinkedIn changes a `decorationId`, the live calls fail but the self-tests stay green — which tells you immediately that the break is upstream, not in your parsing.
+
+---
+
+## Troubleshooting
+
+Start here:
+
+```bash
+npm run diagnose
+```
+
+It makes one real call to `/voyager/api/me`, prints the raw status, `Location` and body, and turns LinkedIn's answer into a verdict with concrete next steps. `/health/session` reports the same classification at runtime, including a `code`, `details` and a `hint`.
+
+### How LinkedIn signals each failure
+
+LinkedIn does not return helpful error bodies — it distinguishes failure modes by *status, redirect target and `Set-Cookie`*. These were determined by probing the live endpoint:
+
+| What LinkedIn returns | What it means | Fix |
+|---|---|---|
+| `200` + JSON | Session is healthy | — |
+| `403`, no redirect | No usable cookie arrived | `.env` not loaded, or `LINKEDIN_LI_AT` empty/malformed. Restart after editing `.env`. |
+| `302` to the **same URL** + `Set-Cookie: li_at=delete me; Max-Age=0` | The token was **rejected and expired** | Re-copy a fresh `li_at` from a logged-in browser. |
+| `302` to `/checkpoint/…` | Session is challenged (CAPTCHA) | Clear it in a browser on the same egress IP, then re-copy `li_at`. |
+| `302` to `/uas/login` or `/authwall` | Treated as anonymous | The cookie value is wrong or truncated. |
+| `429` or `999` | Throttled | Wait; raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS`; set `PROXY_URL`. |
+
+> The self-redirect is the confusing one: nothing in the status or `Location` says "auth failed", and following it just returns the same `302`. The `li_at=delete me` cookie is the actual signal, so the client checks for it and reports `LINKEDIN_AUTH_FAILED` rather than a vague upstream error.
+
+### `sessionValid: false` with cookies set
+
+Almost always a **truncated `li_at`**. Chrome's cookie grid visually clips long values, and selecting the cell copies the clipped text — click the row and copy from the value panel underneath instead. `npm run diagnose` warns when the value looks too short; a real `li_at` is roughly 150–400 characters.
+
+Other causes, in rough order of likelihood: the cookie came from a session that has since logged out; the account password changed (which invalidates every session); or `li_a` / `liap` was copied instead of `li_at`.
+
+### Works locally, fails once deployed
+
+The server's egress IP differs from your browser's, and LinkedIn challenges cloud ranges far more aggressively than residential ones. Set `PROXY_URL` so both share an egress, and raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS` to `2000`–`5000`.
+
+### Everything returns `completeness: "partial"`
+
+The authenticated path is failing and the public fallback is answering instead. Check `meta.warnings` for the reason, then run `npm run diagnose`.
+
+### It worked, then some sections went missing
+
+Likely a `decorationId` version bump. Open a profile in a browser, find the `identity/dash/profiles` call in the Network tab, copy the current `decorationId`, and update `DECORATIONS` in `src/linkedin/endpoints.ts`.
+
+Run `npm run selftest` first: if it passes, the parsing is fine and the break is upstream.
 
 ---
 

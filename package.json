@@ -15,7 +15,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
     "selftest": "tsx src/tools/selftest.ts",
-    "test": "npm run typecheck && npm run selftest"
+    "test": "npm run typecheck && npm run selftest",
+    "diagnose": "tsx src/tools/diagnose.ts"
   },
   "dependencies": {
     "compression": "^1.7.4",

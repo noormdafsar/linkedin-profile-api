@@ -162,7 +162,7 @@ export class VoyagerClient {
       'Voyager response'
     );
 
-    this.assertNotChallenged(response);
+    this.assertNotChallenged(response, url);
 
     if (response.status === 404) {
       if (opts.optional) return null;
@@ -211,17 +211,45 @@ export class VoyagerClient {
   }
 
   /**
-   * A manual-redirect response pointing at the login or checkpoint flow is
-   * LinkedIn telling us the session is dead or challenged. Distinguish the two
-   * so the operator knows whether to refresh a cookie or clear a CAPTCHA.
+   * Classify a redirect. Voyager never legitimately redirects a successful API
+   * call, so any 3xx here is a signal, and which signal it is determines what
+   * the operator has to do about it.
+   *
+   * Observed behaviour:
+   *  - **No cookie at all** -> plain `403` (handled by the caller).
+   *  - **Invalid or expired `li_at`** -> `302` back to *the same URL*, carrying
+   *    `Set-Cookie: li_at=delete me; Max-Age=0`. That cookie deletion is
+   *    LinkedIn explicitly rejecting the session, so it is an auth failure —
+   *    not the generic "unexpected response" a same-URL redirect would
+   *    otherwise look like, and not something a retry can fix.
+   *  - **Challenged session** -> redirect into `/checkpoint/...`.
    */
-  private assertNotChallenged(response: Response): void {
+  private assertNotChallenged(response: Response, requestUrl: string): void {
     if (response.status < 300 || response.status >= 400) return;
+
     const location = response.headers.get('location') ?? '';
+
     if (/checkpoint|challenge|captcha/i.test(location)) throw linkedinChallenge();
     if (/login|uas\/login|authwall/i.test(location)) {
       throw linkedinAuthFailed(`Redirected to login (${location}).`);
     }
+
+    if (deletesSessionCookie(response)) {
+      throw linkedinAuthFailed(
+        'LinkedIn rejected the session and expired the li_at cookie (302 + "li_at=delete me"). ' +
+          'Copy a fresh li_at from a logged-in browser.'
+      );
+    }
+
+    // A redirect back to the same resource is LinkedIn refusing to serve it to
+    // this session; following it just returns the same 302.
+    if (sameResource(location, requestUrl)) {
+      throw linkedinAuthFailed(
+        `LinkedIn redirected ${shortUrl(requestUrl)} back to itself, which means the session was not accepted. ` +
+          'The li_at cookie is most likely expired, truncated or from a logged-out session.'
+      );
+    }
+
     throw linkedinUnavailable(`Unexpected redirect to ${location || 'unknown location'}.`);
   }
 
@@ -254,20 +282,72 @@ export class VoyagerClient {
     }
   }
 
-  /** Cheap liveness probe for the configured session. */
-  async checkSession(): Promise<{ ok: boolean; reason?: string }> {
-    if (!this.configured) return { ok: false, reason: 'LinkedIn cookies are not configured.' };
+  /**
+   * Cheap liveness probe for the configured session.
+   *
+   * Reports the error `code` and `details` alongside the message: the whole
+   * point of this endpoint is telling an operator *what to fix*, and the
+   * generic message alone ("LinkedIn returned an unexpected response") does not.
+   */
+  async checkSession(): Promise<{
+    ok: boolean;
+    reason?: string;
+    code?: string;
+    details?: unknown;
+  }> {
+    if (!this.configured) {
+      return {
+        ok: false,
+        code: 'LINKEDIN_NOT_CONFIGURED',
+        reason: 'LinkedIn cookies are not configured.',
+      };
+    }
     try {
       await this.fetchJson(`${LINKEDIN_ORIGIN}/voyager/api/me`, { optional: true });
       return { ok: true };
     } catch (err) {
-      return { ok: false, reason: err instanceof AppError ? err.message : String(err) };
+      if (err instanceof AppError) {
+        return {
+          ok: false,
+          code: err.code,
+          reason: err.message,
+          ...(err.details !== undefined ? { details: err.details } : {}),
+        };
+      }
+      return { ok: false, code: 'INTERNAL_ERROR', reason: String(err) };
     }
   }
 }
 
 function isRetryable(err: AppError): boolean {
   return err.code === 'LINKEDIN_UNAVAILABLE' || err.code === 'UPSTREAM_TIMEOUT';
+}
+
+/**
+ * True when the response expires `li_at` — LinkedIn's unambiguous "this
+ * session token is not valid" signal, sent as `li_at=delete me; Max-Age=0`.
+ */
+export function deletesSessionCookie(response: Response): boolean {
+  const cookies =
+    typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : [response.headers.get('set-cookie') ?? ''];
+
+  return cookies.some(
+    (cookie) => /^\s*li_at=/i.test(cookie) && /max-age=0|expires=thu, 01[- ]jan[- ]1970/i.test(cookie)
+  );
+}
+
+/** Whether a `Location` points back at the resource we just requested. */
+export function sameResource(location: string, requestUrl: string): boolean {
+  if (!location) return false;
+  try {
+    const target = new URL(location, requestUrl);
+    const source = new URL(requestUrl);
+    return target.origin === source.origin && target.pathname === source.pathname;
+  } catch {
+    return false;
+  }
 }
 
 async function safeText(response: Response): Promise<string> {

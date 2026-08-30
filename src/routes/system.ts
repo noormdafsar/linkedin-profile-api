@@ -38,13 +38,34 @@ systemRouter.get(
       status: session.ok ? 'ok' : 'degraded',
       linkedinConfigured: voyagerClient.configured,
       sessionValid: session.ok,
+      ...(session.code ? { code: session.code } : {}),
       ...(session.reason ? { reason: session.reason } : {}),
+      ...(session.details !== undefined ? { details: session.details } : {}),
+      ...(session.ok ? {} : { hint: hintFor(session.code) }),
       publicFallbackEnabled: config.features.publicFallback,
       cache: profileService.cacheStats(),
       timestamp: new Date().toISOString(),
     });
   })
 );
+
+/** Turn an error code into the next concrete action, not just a description. */
+function hintFor(code: string | undefined): string {
+  switch (code) {
+    case 'LINKEDIN_NOT_CONFIGURED':
+      return 'Set LINKEDIN_LI_AT and LINKEDIN_JSESSIONID in your environment, then restart. Run `npm run diagnose` for a guided check.';
+    case 'LINKEDIN_AUTH_FAILED':
+      return 'LinkedIn rejected the session. Log into linkedin.com in a browser, re-copy the full li_at cookie value (DevTools > Application > Cookies), update LINKEDIN_LI_AT and restart. Run `npm run diagnose` to confirm.';
+    case 'LINKEDIN_CHALLENGE':
+      return 'LinkedIn served a checkpoint/CAPTCHA. Open linkedin.com in a browser from this machine, clear the challenge, then copy a fresh li_at.';
+    case 'LINKEDIN_RATE_LIMITED':
+      return 'LinkedIn is throttling this session. Wait a few minutes, raise LINKEDIN_MIN_REQUEST_INTERVAL_MS, and consider setting PROXY_URL.';
+    case 'UPSTREAM_TIMEOUT':
+      return 'LinkedIn did not respond in time. Check outbound connectivity and any proxy configured via PROXY_URL.';
+    default:
+      return 'Run `npm run diagnose` to see the raw LinkedIn response and identify the failure mode.';
+  }
+}
 
 /** Machine-readable API description. */
 systemRouter.get('/openapi.json', (_req, res) => {
