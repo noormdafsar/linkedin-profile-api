@@ -211,7 +211,7 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
 | `PORT` | `8080` | HTTP port. |
 | `API_KEY` | *(empty)* | If set, `/api/*` requires `x-api-key`. Comma-separate for multiple keys. Empty = open API. |
 | `LINKEDIN_EXTRA_COOKIES` | *(empty)* | **Strongly recommended.** `bcookie`, `bscookie` and `lidc` from the same session. Without them LinkedIn tends to revoke the session mid-use. |
-| `PROXY_URL` | *(empty)* | Outbound proxy. Strongly recommended in production. |
+| `PROXY_URL` | *(empty)* | Outbound HTTP proxy (not SOCKS). Leave empty locally — your home IP already matches the browser session. Matters when deployed, since LinkedIn treats cloud IP ranges harshly. |
 | `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `2500` | Minimum gap between outbound LinkedIn calls. |
 | `LINKEDIN_MINIMAL_REQUESTS` | `false` | Fetch each profile with one Voyager call instead of two. Turn on if LinkedIn keeps revoking the session; costs guaranteed experience ordering. |
 | `LINKEDIN_TRY_LEGACY_ENDPOINTS` | `false` | Call the retired `/identity/profiles/{id}/*` endpoints anyway. They return `410`; only useful for re-testing the retirement. |
