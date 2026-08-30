@@ -123,9 +123,7 @@ export class ProfileService {
       primary = await this.fetchPrimary(input, warnings);
     } catch (err) {
       if (config.features.publicFallback && shouldFallBack(err)) {
-        warnings.push(
-          `Authenticated fetch failed (${err instanceof AppError ? err.code : 'UNKNOWN'}); fell back to the public page.`
-        );
+        warnings.push(`Authenticated fetch failed (${describe(err)}); fell back to the public page.`);
         return this.publicFallback(input, warnings, startedAt, err);
       }
       throw err;
@@ -244,9 +242,7 @@ export class ProfileService {
         { err: (err as Error)?.message, publicId: input.publicIdentifier },
         'Dash profile endpoint failed; trying legacy profileView'
       );
-      warnings.push(
-        `The dash profile endpoint failed (${err instanceof AppError ? err.code : 'UNKNOWN'}); tried the legacy view.`
-      );
+      warnings.push(`The dash profile endpoint failed (${describe(err)}); tried the legacy view.`);
     }
 
     const legacy = await this.client.fetchJson(endpoints.profileView(input.publicIdentifier), {
@@ -265,9 +261,8 @@ export class ProfileService {
     try {
       return await task();
     } catch (err) {
-      const code = err instanceof AppError ? err.code : 'UNKNOWN';
       logger.debug({ label, err: (err as Error)?.message }, 'Optional Voyager call failed');
-      warnings.push(`Could not load ${label} (${code}).`);
+      warnings.push(`Could not load ${label} (${describe(err)}).`);
       return null;
     }
   }
@@ -305,6 +300,17 @@ export class ProfileService {
       completeness: 'partial',
     });
   }
+}
+
+/**
+ * Render an error for a warning string: the code plus whatever specific detail
+ * the client attached. Two different upstream conditions can share one code, so
+ * the code alone is not enough to act on.
+ */
+function describe(err: unknown): string {
+  if (!(err instanceof AppError)) return 'UNKNOWN';
+  const detail = typeof err.details === 'string' ? err.details : undefined;
+  return detail ? `${err.code}: ${detail}` : err.code;
 }
 
 /** Only session-level failures are worth retrying anonymously. */

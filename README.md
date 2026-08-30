@@ -115,7 +115,7 @@ LinkedIn also redacts job titles as literal `********` for anonymous visitors; t
 ### Not getting blocked
 
 - **One serialised queue.** Every outbound LinkedIn call, no matter how many API requests are in flight, goes through a single throttle that guarantees a minimum gap between requests (`LINKEDIN_MIN_REQUEST_INTERVAL_MS`, default 1.5 s). Bursts are what get sessions flagged.
-- **A full browser header set.** Plausible `user-agent`, `referer`, `sec-fetch-*`, `x-li-track` and `Host`.
+- **A full browser fingerprint.** Plausible `user-agent`, `referer`, `sec-fetch-*`, `x-li-track`, `x-li-page-instance` and `Host` — plus the supporting cookies (`bcookie`, `bscookie`, `lidc`) via `LINKEDIN_EXTRA_COOKIES`. Sending only `li_at` + `JSESSIONID` is the anomaly LinkedIn most reliably punishes, by revoking the session outright.
 - **Redirects are not followed, they are read as signals.** Voyager never legitimately redirects a successful call, so every `3xx` means something specific: `/checkpoint/…` is a CAPTCHA, `/uas/login` is an anonymous request, and — the non-obvious one — a `302` back to *the same URL* carrying `Set-Cookie: li_at=delete me` is LinkedIn rejecting and expiring the session token. Each maps to a distinct error code instead of a vague upstream failure. See [Troubleshooting](#troubleshooting).
 - **Status `999`** — LinkedIn's bespoke anti-scraping status — is treated as rate limiting, with `Retry-After`.
 - **Response caching** (15 min default) so repeated lookups never reach LinkedIn twice.
@@ -196,6 +196,7 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
 | `LINKEDIN_JSESSIONID` | — | **Required.** Your `JSESSIONID` cookie; also the CSRF token. |
 | `PORT` | `8080` | HTTP port. |
 | `API_KEY` | *(empty)* | If set, `/api/*` requires `x-api-key`. Comma-separate for multiple keys. Empty = open API. |
+| `LINKEDIN_EXTRA_COOKIES` | *(empty)* | **Strongly recommended.** `bcookie`, `bscookie` and `lidc` from the same session. Without them LinkedIn tends to revoke the session mid-use. |
 | `PROXY_URL` | *(empty)* | Outbound proxy. Strongly recommended in production. |
 | `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `1500` | Minimum gap between outbound LinkedIn calls. |
 | `CACHE_TTL_SECONDS` | `900` | Response cache TTL. `0` disables. |
@@ -211,24 +212,44 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
 
 1. Log into <https://www.linkedin.com> in a normal browser window.
 2. Open DevTools → **Application** (Chrome) or **Storage** (Firefox) → **Cookies** → `https://www.linkedin.com`.
-3. Copy two values:
-   - **`li_at`** — a long random string. → `LINKEDIN_LI_AT`
-   - **`JSESSIONID`** — looks like `"ajax:1234567890123456789"`. → `LINKEDIN_JSESSIONID`
-     *(You can paste it with or without the surrounding quotes; the app strips them.)*
-4. Put both in `.env`, then verify with the built-in diagnosis:
+3. Copy **five** cookies, all in one go from the same session:
+
+   | Cookie | Goes into | Why |
+   |---|---|---|
+   | `li_at` | `LINKEDIN_LI_AT` | The session token itself. |
+   | `JSESSIONID` | `LINKEDIN_JSESSIONID` | Session id; also echoed as the CSRF token. Looks like `"ajax:1234567890123456789"` — quotes optional, the app strips them. |
+   | `bcookie` | `LINKEDIN_EXTRA_COOKIES` | Browser id. |
+   | `bscookie` | `LINKEDIN_EXTRA_COOKIES` | Secure browser id. |
+   | `lidc` | `LINKEDIN_EXTRA_COOKIES` | Datacenter routing hint. |
+
+   ```dotenv
+   LINKEDIN_LI_AT=AQEDAT...
+   LINKEDIN_JSESSIONID=ajax:1234567890123456789
+   LINKEDIN_EXTRA_COOKIES=bcookie="v=2&abc..."; bscookie="v=1&def..."; lidc="b=TGST08:s=T:r=T..."
+   ```
+
+> **Do not skip the last three.** `li_at` and `JSESSIONID` alone are enough to *authenticate*, but a browser never sends them by themselves. A request carrying only those two is a detectable anomaly, and LinkedIn's response is to **revoke the session** rather than merely refuse the call. The signature is unmistakable: the first request or two succeed, then everything starts coming back as `li_at=delete me`, and you find yourself logged out in the browser too.
+
+4. Verify:
 
 ```bash
 npm run diagnose
 ```
 
-This makes one live call and reports exactly what LinkedIn said — and, if it is unhappy, what to do about it. Once it prints `OK`, the running server agrees:
+This makes live calls to `/voyager/api/me` **and** both profile endpoints, prints the raw status, `Location`, `Set-Cookie` and body for each, and turns LinkedIn's answer into a verdict with numbered next steps. Once it prints `OK`, the running server agrees:
 
 ```bash
 curl -s http://localhost:8080/health/session | jq
 # { "status": "ok", "sessionValid": true, ... }
 ```
 
-**Notes.** Use a secondary account, not one you rely on. `li_at` lasts about a year but is invalidated if you log out everywhere or change your password. Logging in from a very different geography than your server can trigger a checkpoint — clear it once in a browser and the cookie keeps working.
+### Keeping the session alive
+
+- **Use a secondary account**, not one you depend on — a revoked session logs that account out everywhere.
+- **Copy all five cookies at the same moment.** A `li_at` from one session paired with a `JSESSIONID` from another looks like a hijacked session.
+- **Keep the volume low.** The defaults here (1.5 s between calls, 15-minute cache) are deliberately conservative.
+- **Mind the IP.** Fetching from a server whose IP is far from where the browser session was created raises the risk of a challenge. `PROXY_URL` exists to put both on the same egress.
+- `li_at` nominally lasts about a year, but is invalidated by logging out everywhere, a password change, or LinkedIn deciding the traffic looks automated.
 
 ---
 
@@ -506,6 +527,14 @@ LinkedIn does not return helpful error bodies — it distinguishes failure modes
 | `429` or `999` | Throttled | Wait; raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS`; set `PROXY_URL`. |
 
 > The self-redirect is the confusing one: nothing in the status or `Location` says "auth failed", and following it just returns the same `302`. The `li_at=delete me` cookie is the actual signal, so the client checks for it and reports `LINKEDIN_AUTH_FAILED` rather than a vague upstream error.
+
+### The session worked, then died a request later
+
+If `/health/session` passed and the very next profile fetch returned `LINKEDIN_AUTH_FAILED`, the cookie was not expired — LinkedIn **revoked** it. The usual cause is an incomplete cookie set: only `li_at` and `JSESSIONID` were sent, with no `bcookie`/`bscookie`/`lidc`, which no real browser ever does.
+
+Fix: copy all five cookies together and put the last three in `LINKEDIN_EXTRA_COOKIES` (see [Getting your LinkedIn cookies](#getting-your-linkedin-cookies)). `npm run diagnose` warns when they are missing, and the server logs a warning at boot.
+
+Secondary causes: the server's IP is far from where the browser session was created; requests came too fast; or `li_at` and `JSESSIONID` were copied from different sessions.
 
 ### `sessionValid: false` with cookies set
 

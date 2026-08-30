@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ProxyAgent, type Dispatcher } from 'undici';
 import { config } from '../config';
 import { logger } from '../logger';
@@ -68,7 +69,15 @@ export class VoyagerClient {
     return config.linkedin.configured;
   }
 
-  /** The cookie header LinkedIn's own web client would send. */
+  /**
+   * The cookie header LinkedIn's own web client would send.
+   *
+   * `li_at` and `JSESSIONID` are what authenticate the call, but a browser
+   * never sends them alone — `bcookie`, `bscookie` and `lidc` always ride
+   * along. A request carrying only the first two is a detectable anomaly, and
+   * LinkedIn's response is to *revoke* the session rather than merely refuse
+   * the request. Hence `LINKEDIN_EXTRA_COOKIES`: it is not cosmetic.
+   */
   private cookieHeader(): string {
     const parts = [`li_at=${config.linkedin.liAt}`, `JSESSIONID="${config.linkedin.jsessionid}"`];
     if (config.linkedin.extraCookies) parts.push(config.linkedin.extraCookies);
@@ -90,6 +99,10 @@ export class VoyagerClient {
         deviceFormFactor: 'DESKTOP',
         mpName: 'voyager-web',
       }),
+      // The web client tags every call with the page it came from. Sending a
+      // plausible one keeps the request shaped like the traffic LinkedIn
+      // expects; omitting it is one more way an automated call stands out.
+      'x-li-page-instance': `urn:li:page:d_flagship3_profile_view_base;${randomUUID()}`,
       'sec-fetch-dest': 'empty',
       'sec-fetch-mode': 'cors',
       'sec-fetch-site': 'same-origin',

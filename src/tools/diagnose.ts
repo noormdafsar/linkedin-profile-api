@@ -15,6 +15,7 @@
  */
 import { config } from '../config';
 import { deletesSessionCookie, sameResource } from '../linkedin/client';
+import { DECORATIONS } from '../linkedin/endpoints';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -78,6 +79,32 @@ async function main() {
     warn(`Expected the form "ajax:1234567890123456789", got "${truncate(jsessionid, 40)}".`);
   }
 
+  /*
+   * The supporting cookies matter more than their "optional" label suggests.
+   * A browser always sends bcookie/bscookie/lidc alongside li_at; a request
+   * carrying only li_at and JSESSIONID is a detectable anomaly, and LinkedIn
+   * responds to it by *revoking* the session rather than just refusing the
+   * call. A session that works for one request and then dies is the signature.
+   */
+  const extra = config.linkedin.extraCookies;
+  const extraNames = extra
+    .split(';')
+    .map((c) => c.split('=')[0]?.trim().toLowerCase())
+    .filter((n): n is string => Boolean(n));
+
+  if (extraNames.length === 0) {
+    warn(
+      'LINKEDIN_EXTRA_COOKIES is empty. Sending only li_at + JSESSIONID is the most ' +
+        'common reason LinkedIn revokes a working session after a request or two.'
+    );
+    console.log('      Add bcookie, bscookie and lidc from the same browser session.');
+  } else {
+    ok(`LINKEDIN_EXTRA_COOKIES carries: ${extraNames.join(', ')}`);
+    for (const expected of ['bcookie', 'bscookie', 'lidc']) {
+      if (!extraNames.includes(expected)) warn(`Missing "${expected}" — copy it too.`);
+    }
+  }
+
   console.log(`  · Proxy: ${config.proxyUrl ? 'configured' : 'none'}`);
   console.log(`  · Public fallback: ${config.features.publicFallback ? 'on' : 'off'}`);
 
@@ -139,6 +166,12 @@ async function main() {
       /* a 200 with an unparseable body is still a working session */
     }
     ok(`LinkedIn accepted the session${name ? ` — signed in as ${name}` : ''}.`);
+
+    // `/me` succeeding is necessary but not sufficient: it is a lightweight
+    // endpoint that can be served when the profile endpoints still refuse.
+    // The only check that proves the API works is fetching a real profile.
+    await probeProfileEndpoints(liAt, jsessionid);
+
     verdict('OK — the session is healthy', [
       'Start the server and try: /api/v1/profile?url=https://www.linkedin.com/in/williamhgates/',
     ]);
@@ -146,12 +179,13 @@ async function main() {
 
   if (deletesSessionCookie(response)) {
     bad('LinkedIn replied with `Set-Cookie: li_at=delete me` — it rejected and expired the token.');
-    verdict('FAIL — the li_at cookie is invalid or expired', [
-      'Open https://www.linkedin.com in a browser and confirm you are logged in.',
+    verdict('FAIL — the li_at cookie is invalid or was revoked', [
+      'Open https://www.linkedin.com in a browser and confirm you are still logged in. If you were logged out, LinkedIn revoked the session — that is what this response means.',
       'DevTools > Application > Cookies > https://www.linkedin.com.',
-      'Click the `li_at` row and copy the FULL value — the grid truncates it visually, so copy from the value panel, not the cell.',
-      'Replace LINKEDIN_LI_AT in .env, restart, and re-run `npm run diagnose`.',
-      'If it still fails, the session was invalidated (logged out everywhere / password change). Log in again to mint a new one.',
+      'Copy ALL of these, in one go, from the same session: li_at, JSESSIONID, bcookie, bscookie, lidc.',
+      'Put li_at in LINKEDIN_LI_AT, JSESSIONID in LINKEDIN_JSESSIONID, and the rest in LINKEDIN_EXTRA_COOKIES as "bcookie=...; bscookie=...; lidc=..." — sending only the first two is what usually gets a session revoked mid-use.',
+      'Copy the FULL li_at value: the DevTools grid clips long values, so click the row and copy from the value panel underneath.',
+      'Restart and re-run `npm run diagnose`.',
     ]);
   }
 
@@ -202,6 +236,86 @@ async function main() {
     'Re-run with LOG_LEVEL=debug for the full request/response trace.',
     'If LinkedIn changed something, the endpoint definitions live in src/linkedin/endpoints.ts.',
   ]);
+}
+
+/**
+ * Probe the endpoints that actually serve profile data.
+ *
+ * Reports the raw signals for each rather than a verdict, because when `/me`
+ * works and these do not, the interesting question is *how* they differ —
+ * status, `Location`, whether `li_at` gets expired, and what content type
+ * comes back. Guessing from a collapsed error code is how you fix the wrong
+ * thing.
+ */
+async function probeProfileEndpoints(liAt: string, jsessionid: string): Promise<void> {
+  heading('4. Profile endpoints');
+
+  const target = 'williamhgates';
+  const targets: Array<[string, string]> = [
+    [
+      'dash profiles',
+      `https://www.linkedin.com/voyager/api/identity/dash/profiles?q=memberIdentity&memberIdentity=${target}&decorationId=${DECORATIONS.fullProfileWithEntities}`,
+    ],
+    [
+      'legacy profileView',
+      `https://www.linkedin.com/voyager/api/identity/profiles/${target}/profileView`,
+    ],
+  ];
+
+  for (const [label, url] of targets) {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          accept: 'application/vnd.linkedin.normalized+json+2.1',
+          'accept-language': 'en-US,en;q=0.9',
+          'csrf-token': jsessionid,
+          'x-restli-protocol-version': '2.0.0',
+          'x-li-lang': config.linkedin.locale,
+          'sec-fetch-dest': 'empty',
+          'sec-fetch-mode': 'cors',
+          'sec-fetch-site': 'same-origin',
+          'user-agent': USER_AGENT,
+          host: 'www.linkedin.com',
+          referer: `https://www.linkedin.com/in/${target}/`,
+          cookie: `li_at=${liAt}; JSESSIONID="${jsessionid}"${
+            config.linkedin.extraCookies ? `; ${config.linkedin.extraCookies}` : ''
+          }`,
+        },
+      });
+
+      const text = await res.text().catch(() => '');
+      const setCookie =
+        typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+
+      console.log(`\n  ${label}`);
+      console.log(`    status:       ${res.status}`);
+      console.log(`    content-type: ${res.headers.get('content-type') ?? '(none)'}`);
+      const loc = res.headers.get('location');
+      if (loc) console.log(`    location:     ${loc}`);
+      if (setCookie.length) {
+        console.log(`    set-cookie:   ${setCookie.map((c) => c.split(';')[0]).join(' | ')}`);
+      }
+      console.log(`    li_at expired by response: ${deletesSessionCookie(res) ? 'YES' : 'no'}`);
+      console.log(`    self-redirect: ${sameResource(loc ?? '', url) ? 'YES' : 'no'}`);
+      console.log(`    body (${text.length} bytes): ${truncate(text.replace(/\s+/g, ' '), 220) || '(empty)'}`);
+
+      if (res.status === 200) {
+        try {
+          const parsed = JSON.parse(text) as { included?: unknown[] };
+          const count = Array.isArray(parsed.included) ? parsed.included.length : 0;
+          ok(`   ${label} returned ${count} entities.`);
+        } catch {
+          bad(`   ${label} returned 200 but the body is not JSON.`);
+        }
+      } else {
+        bad(`   ${label} did not return 200.`);
+      }
+    } catch (err) {
+      bad(`  ${label} threw: ${(err as Error).message}`);
+    }
+  }
 }
 
 function truncate(value: string, max: number): string {

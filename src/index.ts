@@ -18,6 +18,17 @@ const server = app.listen(config.port, () => {
     `LinkedIn Profile API listening on :${config.port}`
   );
 
+  // Only li_at + JSESSIONID is enough to authenticate, but not enough to look
+  // like a browser — LinkedIn tends to revoke such a session after a request
+  // or two. Worth saying at boot rather than after the session dies.
+  if (voyagerClient.configured && !config.linkedin.extraCookies) {
+    logger.warn(
+      'LINKEDIN_EXTRA_COOKIES is empty. Add bcookie, bscookie and lidc from the same ' +
+        'browser session, or LinkedIn is likely to revoke this session mid-use. ' +
+        'Run `npm run diagnose` for details.'
+    );
+  }
+
   if (!voyagerClient.configured) {
     logger.warn(
       'LINKEDIN_LI_AT / LINKEDIN_JSESSIONID are not set. ' +
