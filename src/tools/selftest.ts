@@ -26,6 +26,7 @@ import {
 import { parseProfileInput } from '../util/url';
 import { parsePublicProfileHtml } from '../linkedin/publicProfile';
 import { deletesSessionCookie, sameResource } from '../linkedin/client';
+import { normalizeCookieString } from '../util/cookies';
 import { formatDuration, toDateRange, toImage } from '../mappers/primitives';
 import type { LiResponse } from '../linkedin/types';
 
@@ -372,6 +373,43 @@ test('omits absent fields entirely rather than emitting null', () => {
   const json = JSON.stringify(profile);
   assert.ok(!json.includes('null'), 'profile JSON should contain no nulls');
   assert.ok(!('openToWork' in profile), 'unknown booleans should be omitted');
+});
+
+/* ────────────────────────── cookie normalisation ───────────────────────── */
+
+section('Cookie normalisation');
+
+test('repairs the closing quote dotenv strips from the last cookie', () => {
+  // Exactly what a double-quoted LINKEDIN_EXTRA_COOKIES line leaves behind.
+  const result = normalizeCookieString('bcookie="v=2&abc"; lidc="b=OB47:sig=xyz');
+  assert.equal(result.value, 'bcookie="v=2&abc"; lidc="b=OB47:sig=xyz"');
+  assert.deepEqual(result.repaired, ['lidc']);
+});
+
+test('leaves a correctly quoted string untouched', () => {
+  const raw = 'bcookie="v=2&abc"; bscookie="v=1&def"; lidc="b=OB47"';
+  const result = normalizeCookieString(raw);
+  assert.equal(result.value, raw);
+  assert.deepEqual(result.repaired, []);
+  assert.deepEqual(result.names, ['bcookie', 'bscookie', 'lidc']);
+});
+
+test('drops valueless cookies rather than sending "bcookie="', () => {
+  const result = normalizeCookieString('bcookie=; lidc="b=OB47"');
+  assert.equal(result.value, 'lidc="b=OB47"');
+  assert.deepEqual(result.dropped, ['bcookie']);
+});
+
+test('does not split on a semicolon inside a quoted value', () => {
+  const result = normalizeCookieString('a="x;y"; b="z"');
+  assert.deepEqual(result.names, ['a', 'b']);
+  assert.equal(result.value, 'a="x;y"; b="z"');
+});
+
+test('tolerates an empty configuration', () => {
+  const result = normalizeCookieString('');
+  assert.equal(result.value, '');
+  assert.deepEqual(result.names, []);
 });
 
 /* ────────────────────── LinkedIn failure-mode signals ──────────────────── */

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { normalizeCookieString } from './util/cookies';
 
 /**
  * Environment parsing. Anything that is required to run is validated here so
@@ -76,6 +77,13 @@ const env = parsed.data;
 const jsessionid = env.LINKEDIN_JSESSIONID.replace(/^"+|"+$/g, '').trim();
 const liAt = env.LINKEDIN_LI_AT.trim();
 
+/*
+ * The supporting cookies pass through a normaliser because `.env` quoting
+ * mangles them so easily — see util/cookies.ts. Repairs and drops are kept so
+ * `npm run diagnose` can report what it had to fix rather than hiding it.
+ */
+const extraCookies = normalizeCookieString(env.LINKEDIN_EXTRA_COOKIES);
+
 export const config = {
   env: env.NODE_ENV,
   isProd: env.NODE_ENV === 'production',
@@ -92,7 +100,10 @@ export const config = {
   linkedin: {
     liAt,
     jsessionid,
-    extraCookies: env.LINKEDIN_EXTRA_COOKIES.trim(),
+    extraCookies: extraCookies.value,
+    extraCookieNames: extraCookies.names,
+    extraCookieRepairs: extraCookies.repaired,
+    extraCookieDrops: extraCookies.dropped,
     locale: env.LINKEDIN_LOCALE,
     minRequestIntervalMs: env.LINKEDIN_MIN_REQUEST_INTERVAL_MS,
     timeoutMs: env.LINKEDIN_TIMEOUT_MS,

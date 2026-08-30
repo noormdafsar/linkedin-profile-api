@@ -86,11 +86,19 @@ async function main() {
    * responds to it by *revoking* the session rather than just refusing the
    * call. A session that works for one request and then dies is the signature.
    */
-  const extra = config.linkedin.extraCookies;
-  const extraNames = extra
-    .split(';')
-    .map((c) => c.split('=')[0]?.trim().toLowerCase())
-    .filter((n): n is string => Boolean(n));
+  const extraNames = config.linkedin.extraCookieNames.map((n) => n.toLowerCase());
+
+  // Report what the normaliser had to fix rather than hiding it: a repaired
+  // cookie means the .env quoting is wrong and will bite again on the next edit.
+  for (const name of config.linkedin.extraCookieRepairs) {
+    warn(
+      `Repaired an unbalanced quote on "${name}". Wrap LINKEDIN_EXTRA_COOKIES in ` +
+        "SINGLE quotes — the cookie values contain double quotes of their own, and dotenv eats the outer pair."
+    );
+  }
+  for (const name of config.linkedin.extraCookieDrops) {
+    warn(`Dropped "${name}" because it had no value — check the .env line.`);
+  }
 
   if (extraNames.length === 0) {
     warn(
