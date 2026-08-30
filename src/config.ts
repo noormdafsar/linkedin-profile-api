@@ -60,6 +60,7 @@ const EnvSchema = z.object({
   RATE_LIMIT_MAX: int(20, 1),
 
   ENABLE_RAW_ENDPOINT: bool(false),
+  LINKEDIN_MINIMAL_REQUESTS: bool(false),
   ENABLE_PUBLIC_FALLBACK: bool(true),
 });
 
@@ -108,6 +109,13 @@ export const config = {
     minRequestIntervalMs: env.LINKEDIN_MIN_REQUEST_INTERVAL_MS,
     timeoutMs: env.LINKEDIN_TIMEOUT_MS,
     maxRetries: env.LINKEDIN_MAX_RETRIES,
+    /**
+     * Fetch the profile with a single Voyager call, skipping the
+     * supplementary ones. Fewer requests per profile means a much smaller
+     * anti-scraping footprint, at the cost of contact info, endorsement
+     * counts and guaranteed experience ordering.
+     */
+    minimalRequests: env.LINKEDIN_MINIMAL_REQUESTS,
     /** A Voyager (authenticated) fetch is only possible with both cookies. */
     get configured() {
       return liAt.length > 0 && jsessionid.length > 0;

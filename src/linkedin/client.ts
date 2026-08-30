@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { ProxyAgent, type Dispatcher } from 'undici';
 import { config } from '../config';
 import { logger } from '../logger';
@@ -46,6 +45,50 @@ import type { LiResponse } from './types';
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
+/**
+ * The one place Voyager request headers are defined.
+ *
+ * `diagnose` and the server both call this, and that is the point. They used to
+ * build their own header sets, which meant a green diagnosis proved nothing
+ * about what the server would send — and in practice the two diverged enough
+ * that one survived where the other got its session revoked.
+ *
+ * ## What is deliberately *not* sent
+ * `x-li-track` and `x-li-page-instance` were included as guesses at looking
+ * more browser-like. The evidence went the other way: request sets carrying
+ * them had sessions revoked, while the same calls without them survived. A
+ * hand-written `x-li-track` pins a `clientVersion` that goes stale the moment
+ * LinkedIn ships a release, so it advertises an inconsistency rather than
+ * hiding one. Absent beats wrong; leave them out unless there is evidence.
+ */
+export function buildVoyagerHeaders(
+  opts: FetchOptions & { cookie: string }
+): Record<string, string> {
+  return {
+    accept: 'application/vnd.linkedin.normalized+json+2.1',
+    'accept-language': 'en-US,en;q=0.9',
+    'csrf-token': config.linkedin.jsessionid,
+    'x-restli-protocol-version': '2.0.0',
+    'x-li-lang': config.linkedin.locale,
+    'sec-fetch-dest': 'empty',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-site': 'same-origin',
+    'user-agent': USER_AGENT,
+    // Voyager returns "400 invalid hostname" without an explicit Host.
+    host: 'www.linkedin.com',
+    referer: opts.referer ?? `${LINKEDIN_ORIGIN}/feed/`,
+    cookie: opts.cookie,
+    ...opts.headers,
+  };
+}
+
+/** The cookie header, exported so `diagnose` sends byte-identical requests. */
+export function buildCookieHeader(): string {
+  const parts = [`li_at=${config.linkedin.liAt}`, `JSESSIONID="${config.linkedin.jsessionid}"`];
+  if (config.linkedin.extraCookies) parts.push(config.linkedin.extraCookies);
+  return parts.join('; ');
+}
+
 export interface FetchOptions {
   /** Sent as `Referer`; LinkedIn cross-checks it against the resource. */
   referer?: string;
@@ -80,40 +123,11 @@ export class VoyagerClient {
    * the request. Hence `LINKEDIN_EXTRA_COOKIES`: it is not cosmetic.
    */
   private cookieHeader(): string {
-    const parts = [`li_at=${config.linkedin.liAt}`, `JSESSIONID="${config.linkedin.jsessionid}"`];
-    if (config.linkedin.extraCookies) parts.push(config.linkedin.extraCookies);
-    return parts.join('; ');
+    return buildCookieHeader();
   }
 
   private baseHeaders(opts: FetchOptions): Record<string, string> {
-    return {
-      accept: 'application/vnd.linkedin.normalized+json+2.1',
-      'accept-language': 'en-US,en;q=0.9',
-      'csrf-token': config.linkedin.jsessionid,
-      'x-restli-protocol-version': '2.0.0',
-      'x-li-lang': config.linkedin.locale,
-      'x-li-track': JSON.stringify({
-        clientVersion: '1.13.20000',
-        mpVersion: '1.13.20000',
-        osName: 'web',
-        timezoneOffset: 0,
-        deviceFormFactor: 'DESKTOP',
-        mpName: 'voyager-web',
-      }),
-      // The web client tags every call with the page it came from. Sending a
-      // plausible one keeps the request shaped like the traffic LinkedIn
-      // expects; omitting it is one more way an automated call stands out.
-      'x-li-page-instance': `urn:li:page:d_flagship3_profile_view_base;${randomUUID()}`,
-      'sec-fetch-dest': 'empty',
-      'sec-fetch-mode': 'cors',
-      'sec-fetch-site': 'same-origin',
-      'user-agent': USER_AGENT,
-      // Voyager returns "400 invalid hostname" without an explicit Host.
-      host: 'www.linkedin.com',
-      referer: opts.referer ?? `${LINKEDIN_ORIGIN}/feed/`,
-      cookie: this.cookieHeader(),
-      ...opts.headers,
-    };
+    return buildVoyagerHeaders({ ...opts, cookie: this.cookieHeader() });
   }
 
   /**

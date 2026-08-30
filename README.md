@@ -200,7 +200,8 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
 | `API_KEY` | *(empty)* | If set, `/api/*` requires `x-api-key`. Comma-separate for multiple keys. Empty = open API. |
 | `LINKEDIN_EXTRA_COOKIES` | *(empty)* | **Strongly recommended.** `bcookie`, `bscookie` and `lidc` from the same session. Without them LinkedIn tends to revoke the session mid-use. |
 | `PROXY_URL` | *(empty)* | Outbound proxy. Strongly recommended in production. |
-| `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `1500` | Minimum gap between outbound LinkedIn calls. |
+| `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `2500` | Minimum gap between outbound LinkedIn calls. |
+| `LINKEDIN_MINIMAL_REQUESTS` | `false` | Fetch each profile with one Voyager call instead of four. Turn on if LinkedIn keeps revoking the session; costs contact info, endorsement counts and experience ordering. |
 | `CACHE_TTL_SECONDS` | `900` | Response cache TTL. `0` disables. |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | `20` / `60000` | Per-IP limit on this API. |
 | `ENABLE_PUBLIC_FALLBACK` | `true` | Serve partial data from the public page when the session fails. |

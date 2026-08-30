@@ -137,9 +137,27 @@ export class ProfileService {
     const profile = mapProfile(primary.db, profileEntity, publicIdentifier);
     const profileUrnIdValue = urnId(profile.profileUrn);
 
-    // Supplementary calls run against the same throttle queue, so they are
-    // serialised behind one another by construction.
-    const [positionsDb, contactDb, skillsDb] = await Promise.all([
+    /*
+     * Supplementary calls are where the anti-scraping risk concentrates.
+     * Fetching contact info for someone the account is not connected to is a
+     * strong automation signal, and each extra call widens the footprint —
+     * LinkedIn revokes sessions for the pattern, not just the volume. So they
+     * are skippable: LINKEDIN_MINIMAL_REQUESTS=true gets the profile in a
+     * single call, losing contact info, endorsement counts and guaranteed
+     * experience ordering.
+     *
+     * They share the one throttle queue, so they run strictly one at a time.
+     */
+    const skipSupplementary = config.linkedin.minimalRequests;
+    if (skipSupplementary) {
+      warnings.push(
+        'Minimal-request mode: skipped contact info, endorsement counts and experience ordering.'
+      );
+    }
+
+    const [positionsDb, contactDb, skillsDb] = skipSupplementary
+      ? [null, null, null]
+      : await Promise.all([
       profileUrnIdValue
         ? this.optional(
             () => this.client.fetchJson(endpoints.dashPositionGroups(profileUrnIdValue), {
@@ -163,10 +181,10 @@ export class ProfileService {
           referer: input.canonicalUrl,
           optional: true,
         }),
-        'skill endorsements',
-        warnings
-      ),
-    ]);
+          'skill endorsements',
+          warnings
+        ),
+      ]);
 
     // Ordered position groups beat the unordered positions in the primary doc.
     let experience = positionsDb ? mapExperience(buildDb(positionsDb)) : [];

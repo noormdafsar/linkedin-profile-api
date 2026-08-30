@@ -14,11 +14,14 @@
  * Run with `npm run diagnose`.
  */
 import { config } from '../config';
-import { deletesSessionCookie, sameResource } from '../linkedin/client';
+import {
+  buildCookieHeader,
+  buildVoyagerHeaders,
+  deletesSessionCookie,
+  sameResource,
+} from '../linkedin/client';
 import { DECORATIONS } from '../linkedin/endpoints';
 
-const USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const ME_URL = 'https://www.linkedin.com/voyager/api/me';
 
 const ok = (msg: string) => console.log(`  ✓ ${msg}`);
@@ -126,22 +129,13 @@ async function main() {
     response = await fetch(ME_URL, {
       method: 'GET',
       redirect: 'manual',
-      headers: {
-        accept: 'application/vnd.linkedin.normalized+json+2.1',
-        'accept-language': 'en-US,en;q=0.9',
-        'csrf-token': jsessionid,
-        'x-restli-protocol-version': '2.0.0',
-        'x-li-lang': config.linkedin.locale,
-        'sec-fetch-dest': 'empty',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-        'user-agent': USER_AGENT,
-        host: 'www.linkedin.com',
+      // The SAME headers the server sends. Building a separate set here is
+      // what previously let a green diagnosis coexist with a server whose
+      // requests got its session revoked.
+      headers: buildVoyagerHeaders({
         referer: 'https://www.linkedin.com/feed/',
-        cookie: `li_at=${liAt}; JSESSIONID="${jsessionid}"${
-          config.linkedin.extraCookies ? `; ${config.linkedin.extraCookies}` : ''
-        }`,
-      },
+        cookie: buildCookieHeader(),
+      }),
     });
   } catch (err) {
     bad(`The request never completed: ${(err as Error).message}`);
@@ -178,7 +172,7 @@ async function main() {
     // `/me` succeeding is necessary but not sufficient: it is a lightweight
     // endpoint that can be served when the profile endpoints still refuse.
     // The only check that proves the API works is fetching a real profile.
-    await probeProfileEndpoints(liAt, jsessionid);
+    await probeProfileEndpoints();
 
     verdict('OK — the session is healthy', [
       'Start the server and try: /api/v1/profile?url=https://www.linkedin.com/in/williamhgates/',
@@ -255,7 +249,7 @@ async function main() {
  * comes back. Guessing from a collapsed error code is how you fix the wrong
  * thing.
  */
-async function probeProfileEndpoints(liAt: string, jsessionid: string): Promise<void> {
+async function probeProfileEndpoints(): Promise<void> {
   heading('4. Profile endpoints');
 
   const target = 'williamhgates';
@@ -275,22 +269,10 @@ async function probeProfileEndpoints(liAt: string, jsessionid: string): Promise<
       const res = await fetch(url, {
         method: 'GET',
         redirect: 'manual',
-        headers: {
-          accept: 'application/vnd.linkedin.normalized+json+2.1',
-          'accept-language': 'en-US,en;q=0.9',
-          'csrf-token': jsessionid,
-          'x-restli-protocol-version': '2.0.0',
-          'x-li-lang': config.linkedin.locale,
-          'sec-fetch-dest': 'empty',
-          'sec-fetch-mode': 'cors',
-          'sec-fetch-site': 'same-origin',
-          'user-agent': USER_AGENT,
-          host: 'www.linkedin.com',
+        headers: buildVoyagerHeaders({
           referer: `https://www.linkedin.com/in/${target}/`,
-          cookie: `li_at=${liAt}; JSESSIONID="${jsessionid}"${
-            config.linkedin.extraCookies ? `; ${config.linkedin.extraCookies}` : ''
-          }`,
-        },
+          cookie: buildCookieHeader(),
+        }),
       });
 
       const text = await res.text().catch(() => '');
@@ -317,6 +299,9 @@ async function probeProfileEndpoints(liAt: string, jsessionid: string): Promise<
         } catch {
           bad(`   ${label} returned 200 but the body is not JSON.`);
         }
+      } else if (res.status === 410) {
+        // Expected: LinkedIn withdrew this endpoint. Not a session problem.
+        warn(`   ${label} is retired by LinkedIn (410 Gone) — expected, not a fault.`);
       } else {
         bad(`   ${label} did not return 200.`);
       }
