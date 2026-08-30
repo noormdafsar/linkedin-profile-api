@@ -321,6 +321,7 @@ function shouldFallBack(err: unknown): boolean {
     err.code === 'LINKEDIN_CHALLENGE' ||
     err.code === 'LINKEDIN_NOT_CONFIGURED' ||
     err.code === 'LINKEDIN_UNAVAILABLE' ||
+    err.code === 'LINKEDIN_ENDPOINT_RETIRED' ||
     err.code === 'UPSTREAM_TIMEOUT'
   );
 }

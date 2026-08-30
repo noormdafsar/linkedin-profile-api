@@ -92,6 +92,8 @@ No single Voyager endpoint returns everything the profile page shows. This API m
 | 3 | `GET /identity/profiles/{id}/profileContactInfo` | Email, phone, websites, Twitter, birthday | No |
 | 4 | `GET /identity/profiles/{id}/skillCategory` | Endorsement counts per skill | No |
 
+A fifth, `GET /identity/profiles/{id}/profileView`, was the previous generation's monolithic document. It is kept as a last-resort fallback but **LinkedIn has retired it** — as of August 2026 it answers `410 Gone` for every profile. The code path is retained only in case the retirement is partial or reversed.
+
 Only (1) is required. Each of (2)–(4) is attempted and a failure is recorded in `meta.warnings` rather than propagated — a member who hides their contact details still gets a `200` with everything else.
 
 #### About `decorationId`
@@ -475,6 +477,7 @@ Every failure returns the same envelope:
 | `LINKEDIN_RATE_LIMITED` | 429 | LinkedIn throttling the server session (incl. status `999`) | Back off. Raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS`, add a proxy. |
 | `LINKEDIN_AUTH_FAILED` | 502 | Session cookie expired or revoked | Re-copy `li_at` from a browser and redeploy. |
 | `LINKEDIN_CHALLENGE` | 502 | CAPTCHA / checkpoint served | Log in from a browser on the same egress IP to clear it. |
+| `LINKEDIN_ENDPOINT_RETIRED` | 502 | LinkedIn answered `410 Gone` — the endpoint itself is withdrawn | Replace it in `src/linkedin/endpoints.ts`. |
 | `LINKEDIN_NOT_CONFIGURED` | 503 | No cookies set | Set `LINKEDIN_LI_AT` and `LINKEDIN_JSESSIONID`. |
 | `LINKEDIN_UNAVAILABLE` | 502 | Unexpected upstream response | Usually transient; retried automatically first. |
 | `UPSTREAM_TIMEOUT` | 504 | LinkedIn did not respond in time | Retry. |
@@ -575,7 +578,7 @@ Run `npm run selftest` first: if it passes, the parsing is fine and the break is
 6. **Members only.** `/company/…` and `/school/…` URLs are rejected with a clear message. Company data lives behind a different endpoint family.
 7. **Not fetched:** recommendations, posts/activity, connections list, "people also viewed", and interests. All are separate paginated endpoints; each would add another rate-limited round trip for data outside the brief.
 8. **Nested pagination is not exhaustively followed.** LinkedIn caps nested collections per response. A member with 90 skills may return the first tranche. Top-level sections are complete for typical profiles.
-9. **`profileView` fallback is thin.** The legacy endpoint is retained as a second attempt, but LinkedIn no longer populates every section there for modern accounts.
+9. **The legacy `profileView` fallback is dead.** It now returns `410 Gone`, so the dash endpoint is effectively the only authenticated source. If LinkedIn retires or re-versions that too, there is no second Voyager path — only the public-page fallback.
 10. **Locale handling is partial.** `x-li-lang` is sent, but multi-locale profiles nest translations under `multiLocale*` keys that this API does not currently surface — you get the profile's default locale.
 11. **In-memory cache.** Fine for one instance; scaling horizontally would want Redis. Swapping it is a single module.
 12. **Signed image URLs expire.** Re-fetch or re-host for long-term use.

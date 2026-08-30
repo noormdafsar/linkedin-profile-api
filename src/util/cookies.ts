@@ -32,14 +32,18 @@ export function normalizeCookieString(raw: string): NormalizedCookies {
   const dropped: string[] = [];
   const parts: string[] = [];
 
-  for (const segment of splitCookies(raw)) {
+  const { text, strayLeadingQuote } = stripStrayWrapper(raw);
+  if (strayLeadingQuote) repaired.push('(leading quote)');
+
+  for (const segment of splitCookies(text)) {
     const trimmed = segment.trim();
     if (!trimmed) continue;
 
     const eq = trimmed.indexOf('=');
     if (eq <= 0) continue;
 
-    const name = trimmed.slice(0, eq).trim();
+    // A quote can survive on the name after mangled .env quoting (`"bcookie`).
+    const name = trimmed.slice(0, eq).trim().replace(/^["']+|["']+$/g, '');
     let value = trimmed.slice(eq + 1).trim();
 
     if (!name) continue;
@@ -63,6 +67,28 @@ export function normalizeCookieString(raw: string): NormalizedCookies {
   }
 
   return { value: parts.join('; '), names, repaired, dropped };
+}
+
+/**
+ * Remove a stray opening quote left over from mangled `.env` quoting.
+ *
+ * `LINKEDIN_EXTRA_COOKIES='"bcookie="v=2&a"; lidc="b=OB47"'` (an outer pair
+ * added around an already-broken value) leaves a leading `"` that belongs to
+ * nothing. It matters more than it looks: it inverts quote parity, so the
+ * splitter below thinks every `;` sits inside a quoted value and never splits,
+ * collapsing the whole string into one bogus cookie named `"bcookie`.
+ *
+ * An odd number of quotes is the reliable tell — a well-formed string always
+ * has them in pairs.
+ */
+function stripStrayWrapper(raw: string): { text: string; strayLeadingQuote: boolean } {
+  const text = raw.trim();
+  const quoteCount = (text.match(/"/g) ?? []).length;
+
+  if (quoteCount % 2 === 1 && text.startsWith('"')) {
+    return { text: text.slice(1), strayLeadingQuote: true };
+  }
+  return { text, strayLeadingQuote: false };
 }
 
 /**

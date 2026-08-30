@@ -5,6 +5,7 @@ import { logger } from '../logger';
 import {
   linkedinAuthFailed,
   linkedinChallenge,
+  linkedinEndpointRetired,
   linkedinNotConfigured,
   linkedinRateLimited,
   linkedinUnavailable,
@@ -184,6 +185,13 @@ export class VoyagerClient {
 
     if (response.status === 401 || response.status === 403) {
       throw linkedinAuthFailed(`Voyager returned ${response.status}.`);
+    }
+
+    // 410 Gone is LinkedIn retiring an endpoint outright — as it has done to
+    // the legacy `profileView`. Distinct from 404 (this member has no such
+    // resource) and never worth retrying, so say so plainly.
+    if (response.status === 410) {
+      throw linkedinEndpointRetired(shortUrl(url));
     }
 
     // 999 is LinkedIn's bespoke "request denied" anti-scraping status.

@@ -13,6 +13,7 @@ export type ErrorCode =
   | 'LINKEDIN_AUTH_FAILED'
   | 'LINKEDIN_RATE_LIMITED'
   | 'LINKEDIN_CHALLENGE'
+  | 'LINKEDIN_ENDPOINT_RETIRED'
   | 'LINKEDIN_UNAVAILABLE'
   | 'UPSTREAM_TIMEOUT'
   | 'NOT_FOUND'
@@ -92,6 +93,18 @@ export const linkedinChallenge = () =>
     502,
     'LINKEDIN_CHALLENGE',
     'LinkedIn served a security checkpoint/CAPTCHA for this session. Log in from a browser on the same IP to clear it.'
+  );
+
+/**
+ * LinkedIn answered 410 Gone: the endpoint itself has been withdrawn. Not a
+ * session problem and not transient — the client has to move to a newer
+ * endpoint, so this is reported separately from a generic upstream failure.
+ */
+export const linkedinEndpointRetired = (endpoint: string) =>
+  new AppError(
+    502,
+    'LINKEDIN_ENDPOINT_RETIRED',
+    `LinkedIn has retired the endpoint ${endpoint} (410 Gone). It needs replacing in src/linkedin/endpoints.ts.`
   );
 
 export const linkedinUnavailable = (detail?: string) =>

@@ -400,6 +400,20 @@ test('drops valueless cookies rather than sending "bcookie="', () => {
   assert.deepEqual(result.dropped, ['bcookie']);
 });
 
+test('recovers from a stray leading quote left by nested .env quoting', () => {
+  // The exact shape produced by wrapping an already-broken value in quotes:
+  // the odd quote count makes every ';' look like it sits inside a value.
+  const result = normalizeCookieString('"bcookie="v=2&abc"; bscookie="v=1&def"; lidc="b=OB47"');
+  assert.deepEqual(result.names, ['bcookie', 'bscookie', 'lidc']);
+  assert.equal(result.value, 'bcookie="v=2&abc"; bscookie="v=1&def"; lidc="b=OB47"');
+  assert.ok(result.repaired.length > 0, 'the repair should be reported, not silent');
+});
+
+test('strips a quote that survived onto a cookie name', () => {
+  const result = normalizeCookieString('"bcookie=abc; lidc=def');
+  assert.deepEqual(result.names, ['bcookie', 'lidc']);
+});
+
 test('does not split on a semicolon inside a quoted value', () => {
   const result = normalizeCookieString('a="x;y"; b="z"');
   assert.deepEqual(result.names, ['a', 'b']);
