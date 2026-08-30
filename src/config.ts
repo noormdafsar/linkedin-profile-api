@@ -61,6 +61,7 @@ const EnvSchema = z.object({
 
   ENABLE_RAW_ENDPOINT: bool(false),
   LINKEDIN_MINIMAL_REQUESTS: bool(false),
+  LINKEDIN_TRY_LEGACY_ENDPOINTS: bool(false),
   ENABLE_PUBLIC_FALLBACK: bool(true),
 });
 
@@ -116,6 +117,12 @@ export const config = {
      * counts and guaranteed experience ordering.
      */
     minimalRequests: env.LINKEDIN_MINIMAL_REQUESTS,
+    /**
+     * Call the retired `/identity/profiles/{id}/*` endpoints anyway. They
+     * answer 410 Gone as of August 2026, so this exists only to re-test
+     * whether the retirement was reversed — not for normal operation.
+     */
+    tryLegacyEndpoints: env.LINKEDIN_TRY_LEGACY_ENDPOINTS,
     /** A Voyager (authenticated) fetch is only possible with both cookies. */
     get configured() {
       return liAt.length > 0 && jsessionid.length > 0;

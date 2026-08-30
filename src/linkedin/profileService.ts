@@ -150,41 +150,52 @@ export class ProfileService {
      */
     const skipSupplementary = config.linkedin.minimalRequests;
     if (skipSupplementary) {
-      warnings.push(
-        'Minimal-request mode: skipped contact info, endorsement counts and experience ordering.'
-      );
+      warnings.push('Minimal-request mode: skipped experience ordering.');
     }
 
-    const [positionsDb, contactDb, skillsDb] = skipSupplementary
-      ? [null, null, null]
-      : await Promise.all([
-      profileUrnIdValue
+    /*
+     * `contactInfo` and `skillCategory` live on the retired legacy family and
+     * answer 410 Gone, so calling them costs two guaranteed-failed requests
+     * per profile — doubling the very footprint we are trying to keep small.
+     * They stay behind a flag purely so the retirement can be re-tested.
+     */
+    const tryLegacy = config.linkedin.tryLegacyEndpoints;
+
+    const [positionsDb, contactDb, skillsDb] = await Promise.all([
+      !skipSupplementary && profileUrnIdValue
         ? this.optional(
-            () => this.client.fetchJson(endpoints.dashPositionGroups(profileUrnIdValue), {
-              referer: input.canonicalUrl,
-              optional: true,
-            }),
+            () =>
+              this.client.fetchJson(endpoints.dashPositionGroups(profileUrnIdValue), {
+                referer: input.canonicalUrl,
+                optional: true,
+              }),
             'experience ordering',
             warnings
           )
         : Promise.resolve(null),
-      this.optional(
-        () => this.client.fetchJson(endpoints.contactInfo(publicIdentifier), {
-          referer: input.canonicalUrl,
-          optional: true,
-        }),
-        'contact info',
-        warnings
-      ),
-      this.optional(
-        () => this.client.fetchJson(endpoints.skillCategory(publicIdentifier), {
-          referer: input.canonicalUrl,
-          optional: true,
-        }),
-          'skill endorsements',
-          warnings
-        ),
-      ]);
+      tryLegacy
+        ? this.optional(
+            () =>
+              this.client.fetchJson(endpoints.contactInfo(publicIdentifier), {
+                referer: input.canonicalUrl,
+                optional: true,
+              }),
+            'contact info',
+            warnings
+          )
+        : Promise.resolve(null),
+      tryLegacy
+        ? this.optional(
+            () =>
+              this.client.fetchJson(endpoints.skillCategory(publicIdentifier), {
+                referer: input.canonicalUrl,
+                optional: true,
+              }),
+            'skill endorsements',
+            warnings
+          )
+        : Promise.resolve(null),
+    ]);
 
     // Ordered position groups beat the unordered positions in the primary doc.
     let experience = positionsDb ? mapExperience(buildDb(positionsDb)) : [];
@@ -242,6 +253,7 @@ export class ProfileService {
    */
   private async fetchPrimary(input: ParsedProfileInput, warnings: string[]): Promise<Attempt> {
     const referer = input.canonicalUrl;
+    let primaryError: unknown;
 
     try {
       const body = await this.client.fetchJson(endpoints.dashFullProfile(input.publicIdentifier), {
@@ -252,15 +264,24 @@ export class ProfileService {
         if (findProfileEntity(db, input.publicIdentifier)) {
           return { source: 'voyager-dash', db };
         }
-        warnings.push('The dash profile endpoint returned no profile entity; tried the legacy view.');
+        warnings.push('The dash profile endpoint returned no profile entity.');
       }
+      primaryError = profileNotFound(input.publicIdentifier);
     } catch (err) {
       if (err instanceof AppError && err.code === 'PROFILE_NOT_FOUND') throw err;
       logger.warn(
         { err: (err as Error)?.message, publicId: input.publicIdentifier },
-        'Dash profile endpoint failed; trying legacy profileView'
+        'Dash profile endpoint failed'
       );
-      warnings.push(`The dash profile endpoint failed (${describe(err)}); tried the legacy view.`);
+      warnings.push(`The dash profile endpoint failed (${describe(err)}).`);
+      primaryError = err;
+    }
+
+    // The legacy view is retired (410), so attempting it normally just burns a
+    // request and a rate-limit slot to rediscover that. Behind the flag it is
+    // still reachable, for confirming whether the retirement still holds.
+    if (!config.linkedin.tryLegacyEndpoints) {
+      throw primaryError;
     }
 
     const legacy = await this.client.fetchJson(endpoints.profileView(input.publicIdentifier), {

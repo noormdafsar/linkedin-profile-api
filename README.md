@@ -83,18 +83,30 @@ Three properties of this format drive the whole design of the parser:
 
 ### Which endpoints, and why more than one
 
-No single Voyager endpoint returns everything the profile page shows. This API makes up to four calls and merges them:
+No single Voyager endpoint returns everything the profile page shows. This API makes up to two calls and merges them:
 
 | # | Endpoint | Provides | Required? |
 |---|---|---|---|
 | 1 | `GET /identity/dash/profiles?q=memberIdentity&memberIdentity={id}&decorationId=…FullProfileWithEntities-93` | Identity, about, education, skills, certifications, languages, honors, projects, publications, courses, volunteering | **Yes** |
 | 2 | `GET /identity/dash/profilePositionGroups?q=viewee&profileUrn=urn:li:fsd_profile:{urnId}&decorationId=…FullProfilePositionGroup-50` | Experience **in rendered order**, grouped by employer | No |
-| 3 | `GET /identity/profiles/{id}/profileContactInfo` | Email, phone, websites, Twitter, birthday | No |
-| 4 | `GET /identity/profiles/{id}/skillCategory` | Endorsement counts per skill | No |
 
-A fifth, `GET /identity/profiles/{id}/profileView`, was the previous generation's monolithic document. It is kept as a last-resort fallback but **LinkedIn has retired it** — as of August 2026 it answers `410 Gone` for every profile. The code path is retained only in case the retirement is partial or reversed.
+Only (1) is required; (2) is attempted, and a failure is recorded in `meta.warnings` rather than propagated — so a profile whose ordering cannot be resolved still returns `200` with everything else.
 
-Only (1) is required. Each of (2)–(4) is attempted and a failure is recorded in `meta.warnings` rather than propagated — a member who hides their contact details still gets a `200` with everything else.
+### Endpoints LinkedIn has retired
+
+Verified against a live session in August 2026: the **entire legacy `/identity/profiles/{id}/*` family now answers `410 Gone`**.
+
+| Retired endpoint | What it used to provide |
+|---|---|
+| `/identity/profiles/{id}/profileView` | The previous generation's monolithic profile document |
+| `/identity/profiles/{id}/profileContactInfo` | Email, phone, websites, Twitter, birthday |
+| `/identity/profiles/{id}/skillCategory` | Endorsement counts per skill |
+
+They are still defined in `endpoints.ts` and reachable behind `LINKEDIN_TRY_LEGACY_ENDPOINTS`, but **not called by default** — two guaranteed-`410` requests per profile would double the request footprint for no data, on an API whose main operational risk is looking like a scraper.
+
+The practical consequences: **contact details and endorsement counts are currently unavailable**, and the dash endpoint is the only authenticated source, with no second Voyager path if it changes. Skills, certifications and languages are unaffected — they come from (1).
+
+To find replacements, open a profile in a browser with DevTools on **Network → Fetch/XHR**, filter for `voyager`, and copy the calls the page actually makes.
 
 #### About `decorationId`
 
@@ -201,7 +213,8 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
 | `LINKEDIN_EXTRA_COOKIES` | *(empty)* | **Strongly recommended.** `bcookie`, `bscookie` and `lidc` from the same session. Without them LinkedIn tends to revoke the session mid-use. |
 | `PROXY_URL` | *(empty)* | Outbound proxy. Strongly recommended in production. |
 | `LINKEDIN_MIN_REQUEST_INTERVAL_MS` | `2500` | Minimum gap between outbound LinkedIn calls. |
-| `LINKEDIN_MINIMAL_REQUESTS` | `false` | Fetch each profile with one Voyager call instead of four. Turn on if LinkedIn keeps revoking the session; costs contact info, endorsement counts and experience ordering. |
+| `LINKEDIN_MINIMAL_REQUESTS` | `false` | Fetch each profile with one Voyager call instead of two. Turn on if LinkedIn keeps revoking the session; costs guaranteed experience ordering. |
+| `LINKEDIN_TRY_LEGACY_ENDPOINTS` | `false` | Call the retired `/identity/profiles/{id}/*` endpoints anyway. They return `410`; only useful for re-testing the retirement. |
 | `CACHE_TTL_SECONDS` | `900` | Response cache TTL. `0` disables. |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | `20` / `60000` | Per-IP limit on this API. |
 | `ENABLE_PUBLIC_FALLBACK` | `true` | Serve partial data from the public page when the session fails. |
@@ -579,7 +592,7 @@ Run `npm run selftest` first: if it passes, the parsing is fine and the break is
 6. **Members only.** `/company/…` and `/school/…` URLs are rejected with a clear message. Company data lives behind a different endpoint family.
 7. **Not fetched:** recommendations, posts/activity, connections list, "people also viewed", and interests. All are separate paginated endpoints; each would add another rate-limited round trip for data outside the brief.
 8. **Nested pagination is not exhaustively followed.** LinkedIn caps nested collections per response. A member with 90 skills may return the first tranche. Top-level sections are complete for typical profiles.
-9. **The legacy `profileView` fallback is dead.** It now returns `410 Gone`, so the dash endpoint is effectively the only authenticated source. If LinkedIn retires or re-versions that too, there is no second Voyager path — only the public-page fallback.
+9. **The whole legacy endpoint family is dead.** `profileView`, `profileContactInfo` and `skillCategory` all return `410 Gone` as of August 2026. So **contact details and endorsement counts are not currently returned**, and the dash endpoint is the only authenticated source — if LinkedIn re-versions that too, the only remaining path is the public-page fallback. Replacements are findable in DevTools; see [Which endpoints](#which-endpoints-and-why-more-than-one).
 10. **Locale handling is partial.** `x-li-lang` is sent, but multi-locale profiles nest translations under `multiLocale*` keys that this API does not currently surface — you get the profile's default locale.
 11. **In-memory cache.** Fine for one instance; scaling horizontally would want Redis. Swapping it is a single module.
 12. **Signed image URLs expire.** Re-fetch or re-host for long-term use.

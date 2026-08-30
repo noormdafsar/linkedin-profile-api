@@ -58,15 +58,28 @@ export const endpoints = {
     `${VOYAGER_BASE}/identity/dash/profileVolunteerExperiences` +
     `?q=viewee&profileUrn=${enc(`urn:li:fsd_profile:${profileUrnId}`)}`,
 
-  /** Legacy monolith, used when the dash call comes back thin or errors. */
+  /*
+   * ── Retired ───────────────────────────────────────────────────────────
+   * The whole legacy `/identity/profiles/{id}/*` family now answers
+   * `410 Gone` — verified against a live session in August 2026. They are
+   * kept defined, and reachable behind LINKEDIN_TRY_LEGACY_ENDPOINTS, in
+   * case the retirement turns out to be partial or gets reversed; they are
+   * not called by default, because two guaranteed-410 requests per profile
+   * double the request footprint for no data.
+   *
+   * Finding replacements means watching a profile page render in DevTools
+   * (Network -> Fetch/XHR, filter "voyager") and copying the current call.
+   */
+
+  /** RETIRED (410). Previous generation's monolithic profile document. */
   profileView: (publicId: string) =>
     `${VOYAGER_BASE}/identity/profiles/${enc(publicId)}/profileView`,
 
-  /** Email / phone / websites / IM — only fields the viewer is allowed to see. */
+  /** RETIRED (410). Email / phone / websites / IM, subject to visibility. */
   contactInfo: (publicId: string) =>
     `${VOYAGER_BASE}/identity/profiles/${enc(publicId)}/profileContactInfo`,
 
-  /** Endorsement counts per skill; richer than the skills inside profileView. */
+  /** RETIRED (410). Endorsement counts per skill. */
   skillCategory: (publicId: string) =>
     `${VOYAGER_BASE}/identity/profiles/${enc(publicId)}/skillCategory`,
 
