@@ -225,8 +225,10 @@ Every variable is documented inline in [`.env.example`](.env.example). The ones 
    ```dotenv
    LINKEDIN_LI_AT=AQEDAT...
    LINKEDIN_JSESSIONID=ajax:1234567890123456789
-   LINKEDIN_EXTRA_COOKIES=bcookie="v=2&abc..."; bscookie="v=1&def..."; lidc="b=TGST08:s=T:r=T..."
+   LINKEDIN_EXTRA_COOKIES='bcookie="v=2&abc..."; bscookie="v=1&def..."; lidc="b=TGST08:s=T:r=T..."'
    ```
+
+   **Note the single quotes on that last line.** LinkedIn's cookie values contain double quotes of their own, so a double-quoted `.env` value has its outer pair consumed by dotenv — which silently strips the closing `"` off the final cookie and ships a malformed header. That defeats the point of sending these cookies at all, since they exist to make the request byte-identical to a browser's. The loader repairs this and `npm run diagnose` reports the repair, but single quotes avoid it outright.
 
 > **Do not skip the last three.** `li_at` and `JSESSIONID` alone are enough to *authenticate*, but a browser never sends them by themselves. A request carrying only those two is a detectable anomaly, and LinkedIn's response is to **revoke the session** rather than merely refuse the call. The signature is unmistakable: the first request or two succeed, then everything starts coming back as `li_at=delete me`, and you find yourself logged out in the browser too.
 
