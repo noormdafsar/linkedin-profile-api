@@ -24,7 +24,7 @@ import {
   mapSkills,
 } from '../mappers/profile';
 import { parseProfileInput } from '../util/url';
-import { parsePublicProfileHtml } from '../linkedin/publicProfile';
+import { detectPublicFailure, parsePublicProfileHtml } from '../linkedin/publicProfile';
 import { deletesSessionCookie, sameResource } from '../linkedin/client';
 import { normalizeCookieString } from '../util/cookies';
 import { formatDuration, toDateRange, toImage } from '../mappers/primitives';
@@ -493,6 +493,19 @@ test('drops asterisk-masked values instead of reporting them', () => {
   assert.equal(parsed?.profile.headline, undefined);
   assert.equal(parsed?.experience.length, 1);
   assert.equal(parsed?.experience[0]?.company?.name, 'Gates Foundation');
+});
+
+test('tells an auth wall apart from a page that simply lacks JSON-LD', () => {
+  // The distinction decides what the API can honestly report: an auth wall
+  // means "unreadable without a session", not "no such profile".
+  assert.equal(
+    detectPublicFailure('<html><body><a href="/authwall?trk=x">Join now to see</a></body></html>'),
+    'auth-wall'
+  );
+  assert.equal(
+    detectPublicFailure('<html><body><h1>Some page</h1></body></html>'),
+    'no-structured-data'
+  );
 });
 
 test('returns null for an auth-walled page with no JSON-LD', () => {

@@ -671,6 +671,8 @@ Run `npm run selftest` first: if it passes, the parsing is fine and the break is
 
 13. **Partial by nature.** When the session fails, the logged-out page gives name, headline, photo, follower count, employers and schools — no skills, certifications, languages or descriptions. LinkedIn also masks job titles as `********` for anonymous visitors; those are dropped rather than reported. Always check `meta.completeness`.
 
+14. **The fallback only exists for some profiles.** LinkedIn serves a real logged-out page — the one carrying the JSON-LD this parser reads — mainly for public figures and members who opted in. Everyone else gets an auth wall. So with a broken session the same deployment answers `200` (partial) for `/in/williamhgates` and `502` for an ordinary member: identical cause, opposite-looking outcomes. The error says so explicitly rather than leaving you to infer it, but the asymmetry is real and only a working session removes it.
+
 ---
 
 ## Legal and ethical note

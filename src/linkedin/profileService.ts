@@ -5,7 +5,7 @@ import { MemoryCache } from '../cache/memoryCache';
 import { buildDb, NormalizedDb } from './normalized';
 import { endpoints } from './endpoints';
 import { voyagerClient, type VoyagerClient } from './client';
-import { parsePublicProfileHtml, toPartialResponse } from './publicProfile';
+import { detectPublicFailure, parsePublicProfileHtml, toPartialResponse } from './publicProfile';
 import type { LiResponse } from './types';
 import type { ParsedProfileInput } from '../util/url';
 import { urnId } from '../util/url';
@@ -318,9 +318,28 @@ export class ProfileService {
     const parsed = html ? parsePublicProfileHtml(html, input.publicIdentifier) : null;
 
     if (!parsed) {
-      // Nothing salvageable — surface the real upstream reason, not the
-      // fallback's own failure, so the operator knows what to fix.
-      throw originalError instanceof AppError ? originalError : profileNotFound(input.publicIdentifier);
+      /*
+       * Both paths are now exhausted, and the error has to say so.
+       *
+       * Reporting only the authenticated failure produced a confusing
+       * asymmetry: with the same dead session, a public figure came back 200
+       * (their logged-out page carries JSON-LD) while an ordinary member came
+       * back 502 — identical cause, opposite-looking outcomes, and nothing in
+       * the message to explain the difference. The session is still the root
+       * cause worth fixing, so the code stays; the detail now covers both legs.
+       */
+      const reason = html ? detectPublicFailure(html) : 'auth-wall';
+      const suffix =
+        reason === 'auth-wall'
+          ? 'The public-page fallback also returned nothing: LinkedIn shows an auth wall for this profile to logged-out visitors, as it does for most members who are not public figures. Only a working session can read it.'
+          : 'The public-page fallback also returned nothing usable — the logged-out page carried no structured profile data.';
+
+      if (originalError instanceof AppError) {
+        throw new AppError(originalError.status, originalError.code, originalError.message, {
+          details: `${originalError.details ?? ''} ${suffix}`.trim(),
+        });
+      }
+      throw profileNotFound(input.publicIdentifier);
     }
 
     warnings.push(

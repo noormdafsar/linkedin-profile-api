@@ -57,6 +57,31 @@ export interface PublicProfileResult {
 
 const JSON_LD_RE = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
 
+/**
+ * Why the public page yielded nothing.
+ *
+ * The distinction matters because the two causes call for different answers.
+ * LinkedIn only serves a real logged-out page for profiles it exposes publicly
+ * — largely public figures and members who opted in. For everyone else an
+ * anonymous visitor gets an auth wall, so "no data" there says nothing about
+ * whether the profile exists; it is simply unreadable without a session.
+ */
+export type PublicFailure = 'auth-wall' | 'no-structured-data';
+
+const AUTH_WALL_MARKERS = [
+  /authwall/i,
+  /\/uas\/login/i,
+  /join now to see/i,
+  /sign in to view/i,
+  /<title>[^<]*sign\s*up[^<]*<\/title>/i,
+];
+
+export function detectPublicFailure(html: string): PublicFailure {
+  return AUTH_WALL_MARKERS.some((marker) => marker.test(html))
+    ? 'auth-wall'
+    : 'no-structured-data';
+}
+
 export function parsePublicProfileHtml(
   html: string,
   publicId: string
