@@ -11,6 +11,9 @@ const server = app.listen(config.port, () => {
       port: config.port,
       env: config.env,
       linkedinConfigured: voyagerClient.configured,
+      // Compare against `npm run diagnose` to confirm the server is not
+      // running on cookies from before the last .env edit.
+      sessionFingerprint: config.linkedin.fingerprint,
       publicFallback: config.features.publicFallback,
       apiKeyRequired: config.authEnabled,
       cache: config.cache.enabled ? `${config.cache.ttlSeconds}s` : 'disabled',

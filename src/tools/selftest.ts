@@ -414,6 +414,18 @@ test('strips a quote that survived onto a cookie name', () => {
   assert.deepEqual(result.names, ['bcookie', 'lidc']);
 });
 
+test('flags a value pasted without its cookie name', () => {
+  // Exactly the DevTools mistake: bcookie's value copied without "bcookie=".
+  const result = normalizeCookieString('"v=2&abc"; bscookie="v=1&def"; lidc="b=OB47:s=O"');
+  assert.equal(result.nameless.length, 1);
+  assert.match(result.nameless[0] ?? '', /bcookie/, 'should name the cookie it belongs to');
+});
+
+test('does not flag a correctly named cookie set', () => {
+  const result = normalizeCookieString('bcookie="v=2&abc"; bscookie="v=1&def"; lidc="b=OB47"');
+  assert.deepEqual(result.nameless, []);
+});
+
 test('does not split on a semicolon inside a quoted value', () => {
   const result = normalizeCookieString('a="x;y"; b="z"');
   assert.deepEqual(result.names, ['a', 'b']);

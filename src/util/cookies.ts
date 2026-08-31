@@ -24,12 +24,60 @@ export interface NormalizedCookies {
   repaired: string[];
   /** Names dropped for having no value — `bcookie=` is worse than no bcookie. */
   dropped: string[];
+  /** Entries that look like a value pasted without its name. See {@link NAMELESS_HINTS}. */
+  nameless: string[];
 }
+
+/**
+ * Cookies LinkedIn actually sets. Anything outside this list is suspicious
+ * enough to mention, because the failure it usually indicates is silent.
+ */
+const KNOWN_LINKEDIN_COOKIES = new Set([
+  'li_at',
+  'jsessionid',
+  'bcookie',
+  'bscookie',
+  'lidc',
+  'li_rm',
+  'liap',
+  'li_gc',
+  'li_mc',
+  'lang',
+  'timezone',
+  'li_theme',
+  'li_theme_set',
+  'li_sugr',
+  'aam_uuid',
+  'utag_main',
+  'ucroia',
+  'g_state',
+  'lms_ads',
+  'lms_analytics',
+  'ln_or',
+  'aem_uuid',
+]);
+
+/**
+ * DevTools shows a cookie's name and value in separate columns, so copying the
+ * value alone is easy — and the result is a cookie header carrying a fragment
+ * of a name like `v=2&…`. LinkedIn then sees an incoherent cookie set, which
+ * is the sort of anomaly it responds to by revoking the session, and nothing
+ * in the value itself says which cookie it was meant to be.
+ *
+ * These prefixes identify the value shapes LinkedIn uses, so the missing name
+ * can be named in the warning instead of just flagged.
+ */
+const NAMELESS_HINTS: Array<[RegExp, string]> = [
+  [/^"?v=2&/i, 'bcookie'],
+  [/^"?v=1&/i, 'bscookie'],
+  [/^"?b=[A-Z0-9]+:s=/i, 'lidc'],
+];
 
 export function normalizeCookieString(raw: string): NormalizedCookies {
   const names: string[] = [];
   const repaired: string[] = [];
   const dropped: string[] = [];
+  const nameless: string[] = [];
   const parts: string[] = [];
 
   const { text, strayLeadingQuote } = stripStrayWrapper(raw);
@@ -62,11 +110,23 @@ export function normalizeCookieString(raw: string): NormalizedCookies {
       continue;
     }
 
+    /*
+     * A name LinkedIn never uses is almost always a value pasted without its
+     * name — `bcookie="v=2&…"` copied as just `"v=2&…"` leaves `v` as the
+     * name and `2&…` as the value. Recovering it automatically would be a
+     * guess about the operator's intent on data that authenticates a session,
+     * so it is reported instead, naming the cookie it most likely belongs to.
+     */
+    if (!KNOWN_LINKEDIN_COOKIES.has(name.toLowerCase())) {
+      const hint = NAMELESS_HINTS.find(([pattern]) => pattern.test(trimmed))?.[1];
+      nameless.push(hint ? `${name} (looks like the value of "${hint}")` : name);
+    }
+
     names.push(name);
     parts.push(`${name}=${value}`);
   }
 
-  return { value: parts.join('; '), names, repaired, dropped };
+  return { value: parts.join('; '), names, repaired, dropped, nameless };
 }
 
 /**

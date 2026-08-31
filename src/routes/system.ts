@@ -37,6 +37,7 @@ systemRouter.get(
     res.status(session.ok ? 200 : 503).json({
       status: session.ok ? 'ok' : 'degraded',
       linkedinConfigured: voyagerClient.configured,
+      sessionFingerprint: config.linkedin.fingerprint,
       sessionValid: session.ok,
       ...(session.code ? { code: session.code } : {}),
       ...(session.reason ? { reason: session.reason } : {}),

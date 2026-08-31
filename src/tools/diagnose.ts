@@ -104,6 +104,15 @@ async function main() {
   for (const name of config.linkedin.extraCookieDrops) {
     warn(`Dropped "${name}" because it had no value — check the .env line.`);
   }
+  for (const entry of config.linkedin.extraCookieNameless) {
+    bad(`"${entry}" is not a LinkedIn cookie name.`);
+    console.log(
+      '      DevTools shows Name and Value in separate columns; this looks like a value'
+    );
+    console.log(
+      '      copied without its name. Each entry must be written as name=value.'
+    );
+  }
 
   if (extraNames.length === 0) {
     warn(
@@ -118,6 +127,10 @@ async function main() {
     }
   }
 
+  console.log(`  · Session fingerprint: ${config.linkedin.fingerprint}`);
+  console.log('      Compare with the running server: GET /health/session.');
+  console.log('      Different values mean the server booted before the last .env edit');
+  console.log('      and is still using the old cookies — restart it.');
   console.log(`  · Proxy: ${config.proxyUrl ? 'configured' : 'none'}`);
   console.log(`  · Public fallback: ${config.features.publicFallback ? 'on' : 'off'}`);
 

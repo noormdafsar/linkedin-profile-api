@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { normalizeCookieString } from './util/cookies';
 
@@ -87,6 +88,24 @@ const liAt = env.LINKEDIN_LI_AT.trim();
  */
 const extraCookies = normalizeCookieString(env.LINKEDIN_EXTRA_COOKIES);
 
+/**
+ * A short, non-reversible fingerprint of the loaded cookie set.
+ *
+ * A long-running server reads `.env` once, at boot. Editing the file after that
+ * changes nothing until it restarts — so `npm run diagnose` (a fresh process)
+ * can report a healthy session while the server is still presenting the old,
+ * revoked one, and the two disagree with no way to see why. Printing this at
+ * boot, in diagnose, and on /health/session makes the comparison a glance:
+ * same fingerprint means same cookies, different means the server is stale.
+ *
+ * Eight hex characters is far too little to attack the cookie with and plenty
+ * to tell two cookie sets apart.
+ */
+const sessionFingerprint = createHash('sha256')
+  .update(`${liAt}|${jsessionid}|${extraCookies.value}`)
+  .digest('hex')
+  .slice(0, 8);
+
 export const config = {
   env: env.NODE_ENV,
   isProd: env.NODE_ENV === 'production',
@@ -107,6 +126,8 @@ export const config = {
     extraCookieNames: extraCookies.names,
     extraCookieRepairs: extraCookies.repaired,
     extraCookieDrops: extraCookies.dropped,
+    extraCookieNameless: extraCookies.nameless,
+    fingerprint: sessionFingerprint,
     locale: env.LINKEDIN_LOCALE,
     minRequestIntervalMs: env.LINKEDIN_MIN_REQUEST_INTERVAL_MS,
     timeoutMs: env.LINKEDIN_TIMEOUT_MS,

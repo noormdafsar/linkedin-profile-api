@@ -597,6 +597,19 @@ LinkedIn does not return helpful error bodies — it distinguishes failure modes
 
 > The self-redirect is the confusing one: nothing in the status or `Location` says "auth failed", and following it just returns the same `302`. The `li_at=delete me` cookie is the actual signal, so the client checks for it and reports `LINKEDIN_AUTH_FAILED` rather than a vague upstream error.
 
+### diagnose says OK but the server fails
+
+They are separate processes. `.env` is read once at boot, so a server started before you last edited the file is still presenting the old cookies while `npm run diagnose` — a fresh process — reads the new ones. The two then disagree with nothing on screen to explain why.
+
+Compare the fingerprints. `npm run diagnose` prints one; `GET /health/session` returns the same field:
+
+```bash
+npm run diagnose | grep fingerprint
+curl -s localhost:8080/health/session | jq .sessionFingerprint
+```
+
+Different values mean the server is stale — restart it. (`tsx watch` reloads on source changes, not on `.env`.)
+
 ### `403` on the very first request
 
 A `403` is not a revoked session — LinkedIn authenticated the request and then refused it. Voyager requires the `csrf-token` header to equal the `JSESSIONID` cookie, and **both are reissued on every login**. Pairing a freshly copied `li_at` with a `JSESSIONID` from an earlier copy fails exactly here, even though neither value looks wrong on its own.
