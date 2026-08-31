@@ -419,6 +419,17 @@ test('flags a value pasted without its cookie name', () => {
   const result = normalizeCookieString('"v=2&abc"; bscookie="v=1&def"; lidc="b=OB47:s=O"');
   assert.equal(result.nameless.length, 1);
   assert.match(result.nameless[0] ?? '', /bcookie/, 'should name the cookie it belongs to');
+  // And must not forward it: an unknown cookie is the incoherence LinkedIn
+  // punishes, so dropping it is safer than passing it through.
+  assert.equal(result.value, 'bscookie="v=1&def"; lidc="b=OB47:s=O"');
+  assert.deepEqual(result.names, ['bscookie', 'lidc']);
+});
+
+test('drops an orphan fragment left beside the correctly named cookie', () => {
+  // Adding "bcookie=" in front without deleting the old fragment leaves both.
+  const result = normalizeCookieString('"v=2&abc"; bcookie="v=2&abc"; lidc="b=OB47"');
+  assert.deepEqual(result.names, ['bcookie', 'lidc']);
+  assert.ok(!result.value.startsWith('v='), 'the orphan must not reach LinkedIn');
 });
 
 test('does not flag a correctly named cookie set', () => {
@@ -427,9 +438,11 @@ test('does not flag a correctly named cookie set', () => {
 });
 
 test('does not split on a semicolon inside a quoted value', () => {
-  const result = normalizeCookieString('a="x;y"; b="z"');
-  assert.deepEqual(result.names, ['a', 'b']);
-  assert.equal(result.value, 'a="x;y"; b="z"');
+  // Real cookie names, since unknown ones are now dropped rather than passed
+  // through — the split behaviour is what is under test here, not the filter.
+  const result = normalizeCookieString('lidc="x;y"; bcookie="z"');
+  assert.deepEqual(result.names, ['lidc', 'bcookie']);
+  assert.equal(result.value, 'lidc="x;y"; bcookie="z"');
 });
 
 test('tolerates an empty configuration', () => {

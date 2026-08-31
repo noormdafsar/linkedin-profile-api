@@ -120,6 +120,10 @@ export function normalizeCookieString(raw: string): NormalizedCookies {
     if (!KNOWN_LINKEDIN_COOKIES.has(name.toLowerCase())) {
       const hint = NAMELESS_HINTS.find(([pattern]) => pattern.test(trimmed))?.[1];
       nameless.push(hint ? `${name} (looks like the value of "${hint}")` : name);
+      // Do not forward it. A cookie LinkedIn never sets is precisely the kind
+      // of incoherent cookie set it answers by revoking the session, so
+      // sending it is worse than dropping it — and the operator is told.
+      continue;
     }
 
     names.push(name);
