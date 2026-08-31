@@ -538,7 +538,8 @@ Every failure returns the same envelope:
 | `PROFILE_NOT_FOUND` | 404 | No such profile, or invisible to this session | Check the URL; some profiles are only visible to connections. |
 | `RATE_LIMITED` | 429 | This API's per-IP limit | Back off; honour `Retry-After`. |
 | `LINKEDIN_RATE_LIMITED` | 429 | LinkedIn throttling the server session (incl. status `999`) | Back off. Raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS`, add a proxy. |
-| `LINKEDIN_AUTH_FAILED` | 502 | Session cookie expired or revoked | Re-copy `li_at` from a browser and redeploy. |
+| `LINKEDIN_AUTH_FAILED` | 502 | Session not authenticated — `li_at` invalid, or revoked (`302` + `li_at=delete me`) | Re-copy all five cookies and redeploy. |
+| `LINKEDIN_FORBIDDEN` | 502 | Authenticated but refused (`403`) — usually `JSESSIONID` not matching the `li_at` it was paired with | Copy all five cookies together from one tab; both rotate on every login. |
 | `LINKEDIN_CHALLENGE` | 502 | CAPTCHA / checkpoint served | Log in from a browser on the same egress IP to clear it. |
 | `LINKEDIN_ENDPOINT_RETIRED` | 502 | LinkedIn answered `410 Gone` — the endpoint itself is withdrawn | Replace it in `src/linkedin/endpoints.ts`. |
 | `LINKEDIN_NOT_CONFIGURED` | 503 | No cookies set | Set `LINKEDIN_LI_AT` and `LINKEDIN_JSESSIONID`. |
@@ -595,6 +596,14 @@ LinkedIn does not return helpful error bodies — it distinguishes failure modes
 | `429` or `999` | Throttled | Wait; raise `LINKEDIN_MIN_REQUEST_INTERVAL_MS`; set `PROXY_URL`. |
 
 > The self-redirect is the confusing one: nothing in the status or `Location` says "auth failed", and following it just returns the same `302`. The `li_at=delete me` cookie is the actual signal, so the client checks for it and reports `LINKEDIN_AUTH_FAILED` rather than a vague upstream error.
+
+### `403` on the very first request
+
+A `403` is not a revoked session — LinkedIn authenticated the request and then refused it. Voyager requires the `csrf-token` header to equal the `JSESSIONID` cookie, and **both are reissued on every login**. Pairing a freshly copied `li_at` with a `JSESSIONID` from an earlier copy fails exactly here, even though neither value looks wrong on its own.
+
+Copy all five cookies from **one** logged-in tab in a single pass, replacing every previous value. `npm run diagnose` prints LinkedIn's response headers on a failure, which is usually where the real reason is — a `403` typically arrives with an empty body.
+
+If it persists after a clean copy, open linkedin.com in a browser: the account may be sitting behind a verification prompt that has to be cleared first.
 
 ### The session worked, then died a request later
 

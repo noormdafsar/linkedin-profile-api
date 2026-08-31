@@ -5,6 +5,7 @@ import {
   linkedinAuthFailed,
   linkedinChallenge,
   linkedinEndpointRetired,
+  linkedinForbidden,
   linkedinNotConfigured,
   linkedinRateLimited,
   linkedinUnavailable,
@@ -198,7 +199,8 @@ export class VoyagerClient {
 
   /** A rejected or challenged session is dead for every later call too. */
   private recordFailure(err: AppError): void {
-    if (err.code !== 'LINKEDIN_AUTH_FAILED' && err.code !== 'LINKEDIN_CHALLENGE') return;
+    const fatal = ['LINKEDIN_AUTH_FAILED', 'LINKEDIN_CHALLENGE', 'LINKEDIN_FORBIDDEN'];
+    if (!fatal.includes(err.code)) return;
     if (this.circuit.openUntil > Date.now()) return;
 
     this.circuit = {
@@ -263,8 +265,24 @@ export class VoyagerClient {
       throw profileNotFound(shortUrl(url));
     }
 
-    if (response.status === 401 || response.status === 403) {
-      throw linkedinAuthFailed(`Voyager returned ${response.status}.`);
+    /*
+     * 401 and 403 are different failures and want different remedies.
+     *
+     * 401 — the request was not authenticated: `li_at` is missing or invalid.
+     *
+     * 403 — the request *was* authenticated but refused. Overwhelmingly this
+     * is the CSRF check: Voyager requires the `csrf-token` header to equal the
+     * `JSESSIONID` cookie, and both rotate on every fresh login. Refreshing
+     * only one of the pair — or pairing a new `li_at` with a stale
+     * `JSESSIONID` — produces exactly this. Reporting it as "the cookie
+     * expired, refresh li_at" sends you to fix the half that is already fine.
+     */
+    if (response.status === 401) {
+      throw linkedinAuthFailed('Voyager returned 401 — the request was not authenticated.');
+    }
+
+    if (response.status === 403) {
+      throw linkedinForbidden();
     }
 
     // 410 Gone is LinkedIn retiring an endpoint outright — as it has done to

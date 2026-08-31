@@ -11,6 +11,7 @@ export type ErrorCode =
   | 'PROFILE_PRIVATE'
   | 'LINKEDIN_NOT_CONFIGURED'
   | 'LINKEDIN_AUTH_FAILED'
+  | 'LINKEDIN_FORBIDDEN'
   | 'LINKEDIN_RATE_LIMITED'
   | 'LINKEDIN_CHALLENGE'
   | 'LINKEDIN_ENDPOINT_RETIRED'
@@ -78,6 +79,25 @@ export const linkedinAuthFailed = (detail?: string) =>
     'LINKEDIN_AUTH_FAILED',
     'The configured LinkedIn session was rejected — the li_at cookie is likely expired or revoked. Refresh it and redeploy.',
     { details: detail }
+  );
+
+/**
+ * Voyager answered 403: authenticated, but refused.
+ *
+ * Almost always the CSRF pairing. `csrf-token` must equal the `JSESSIONID`
+ * cookie exactly, and both are reissued on every fresh login — so a new
+ * `li_at` paired with a `JSESSIONID` copied earlier fails here even though
+ * neither value is individually wrong.
+ */
+export const linkedinForbidden = () =>
+  new AppError(
+    502,
+    'LINKEDIN_FORBIDDEN',
+    'LinkedIn authenticated the request but refused it (403). The usual cause is a JSESSIONID that does not match the li_at it was paired with — both are reissued on every login, so they must be copied together.',
+    {
+      details:
+        'Re-copy all five cookies in one go from one logged-in tab: li_at, JSESSIONID, bcookie, bscookie, lidc. Run `npm run diagnose` to confirm. If it persists, open linkedin.com in a browser and check the account is not being asked to verify itself.',
+    }
   );
 
 export const linkedinRateLimited = (retryAfterSeconds = 60) =>

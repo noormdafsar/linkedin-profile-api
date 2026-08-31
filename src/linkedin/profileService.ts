@@ -376,6 +376,7 @@ function shouldFallBack(err: unknown): boolean {
   if (!(err instanceof AppError)) return true;
   return (
     err.code === 'LINKEDIN_AUTH_FAILED' ||
+    err.code === 'LINKEDIN_FORBIDDEN' ||
     err.code === 'LINKEDIN_CHALLENGE' ||
     err.code === 'LINKEDIN_NOT_CONFIGURED' ||
     err.code === 'LINKEDIN_UNAVAILABLE' ||

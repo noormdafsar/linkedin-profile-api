@@ -6,9 +6,11 @@
  * *why*, by making the raw `/voyager/api/me` call and reading the exact
  * signals LinkedIn uses to distinguish its failure modes:
  *
- *   403                                  -> no usable cookie reached LinkedIn
- *   302 + `Set-Cookie: li_at=delete me`  -> the token was rejected and expired
+ *   302 + `Set-Cookie: li_at=delete me`  -> the token was rejected and revoked
  *   302 -> /checkpoint/...               -> the session is challenged
+ *   403                                  -> authenticated but refused; almost
+ *                                           always JSESSIONID not matching the
+ *                                           li_at it was paired with
  *   200 JSON                             -> healthy
  *
  * Run with `npm run diagnose`.
@@ -209,10 +211,13 @@ async function main() {
   }
 
   if (response.status === 403) {
-    bad('LinkedIn replied 403 — no usable session cookie arrived.');
-    verdict('FAIL — the cookie did not reach LinkedIn', [
-      'Check LINKEDIN_LI_AT is not empty or malformed in .env.',
-      'Make sure .env sits in the project root and the process was restarted after editing it.',
+    bad('LinkedIn authenticated the request but refused it (403).');
+    verdict('FAIL — refused, most likely a JSESSIONID/li_at mismatch', [
+      'Voyager requires the csrf-token header to equal the JSESSIONID cookie. Both are reissued on every login, so a fresh li_at paired with an older JSESSIONID fails here even though neither value looks wrong on its own.',
+      'Open ONE logged-in linkedin.com tab and copy all five cookies from it in a single pass: li_at, JSESSIONID, bcookie, bscookie, lidc.',
+      'Do not reuse any value from a previous copy — replace all five together.',
+      'Restart and re-run `npm run diagnose`.',
+      'If it still 403s, open linkedin.com in a browser: the account may be under a verification prompt that has to be cleared first.',
     ]);
   }
 
@@ -308,6 +313,22 @@ async function probeProfileEndpoints(): Promise<void> {
     } catch (err) {
       bad(`  ${label} threw: ${(err as Error).message}`);
     }
+  }
+}
+
+/**
+ * LinkedIn puts its reason in the response headers far more often than in the
+ * body — a 403 typically arrives with an empty body, so without these there is
+ * nothing to go on.
+ */
+function dumpHeaders(response: Response, indent = '  '): void {
+  const interesting = [...response.headers.entries()].filter(
+    ([name]) => !['content-length', 'content-type', 'date', 'connection'].includes(name)
+  );
+  if (interesting.length === 0) return;
+  console.log(`${indent}response headers:`);
+  for (const [name, value] of interesting) {
+    console.log(`${indent}  ${name}: ${truncate(value, 120)}`);
   }
 }
 
